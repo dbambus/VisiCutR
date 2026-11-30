@@ -20,6 +20,7 @@ Eingaben dieselben Auftragsdateien (siehe [Java-Vergleich](Java-Vergleich.md)).
 - [LTT-Protokoll](LTT-Protokoll.md) – Portierungsstand, bewusste Einschränkungen, Firmware
 - [Java-Vergleich](Java-Vergleich.md) – Byte-Vergleich mit Java-VisiCut, Stand und Grenzen
 - [Entwicklung](Entwicklung.md) – Bauen, Tests, CI, Releases, Signierung, Übersetzungen
+- [UI-Hinweise](UI-Hinweise.md) – Richtlinie für Hinweise, Rückfragen und Banner der Oberfläche
 
 ## Prüfberichte
 

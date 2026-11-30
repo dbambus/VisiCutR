@@ -1079,5 +1079,17 @@
   "Seine Einstellungen und die Kamerakalibrierung gehen verloren.": "De instellingen en de camerakalibratie gaan verloren.",
   "{count} Objekte mit ungültigen Koordinaten wurden ausgelassen": "{count} objecten met ongeldige coördinaten zijn weggelaten",
   "{label}: Durchgänge (1 bis 100) oder weitere Parametersätze (höchstens 15, Leistung 0 bis 100 %, Geschwindigkeit 0,1 bis 100 %) ungültig": "{label}: doorgangen (1 tot 100) of extra parametersets (hoogstens 15, vermogen 0 tot 100 %, snelheid 0,1 tot 100 %) ongeldig",
-  "{label}: Geschwindigkeit muss zwischen 0,1 und 100 % liegen": "{label}: snelheid moet tussen 0,1 en 100 % liggen"
+  "{label}: Geschwindigkeit muss zwischen 0,1 und 100 % liegen": "{label}: snelheid moet tussen 0,1 en 100 % liggen",
+  "Ablehnen": "Weigeren",
+  "Akzeptieren und abschneiden": "Accepteren en afsnijden",
+  "Akzeptieren: Nur der Teil auf dem Bett wird gelasert, der Rest wird am Bettrand abgeschnitten (rot schraffiert angezeigt).": "Accepteren: alleen het deel op het bed wordt gelaserd, de rest wordt aan de rand van het bed afgesneden (rood gearceerd).",
+  "Auf Bauraum skalieren": "Schalen naar werkgebied",
+  "Auf den Bauraum skaliert ({percent} %)": "Geschaald naar het werkgebied ({percent} %)",
+  "Das Motiv ist größer als der Bauraum: Nur der Teil auf dem Bett wird gelasert, der Rest wird abgeschnitten.": "Het motief is groter dan het werkgebied: alleen het deel op het bed wordt gelaserd, de rest wordt afgesneden.",
+  "Die Zeichnung ist {width} × {height} mm groß, der Bauraum nur {bed_width} × {bed_height} mm.": "De tekening is {width} × {height} mm, het werkgebied slechts {bed_width} × {bed_height} mm.",
+  "Motiv ist größer als der Bauraum": "Motief is groter dan het werkgebied",
+  "Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren": "Motief is groter dan het werkgebied: bij verzenden afsnijden of schalen",
+  "Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten": "Motief is groter dan het werkgebied: het rood gearceerde deel wordt afgesneden",
+  "Schritt liegt ganz außerhalb des Bauraums": "Stap ligt volledig buiten het werkgebied",
+  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation}: een stap ligt volledig buiten het werkgebied en vervalt"
 }

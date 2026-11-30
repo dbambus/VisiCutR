@@ -77,6 +77,14 @@ pub fn ruler_marks(length_mm: f32, step_mm: f32) -> Vec<f32> {
     (0..=count).map(|i| i as f32 * step_mm).collect()
 }
 
+/// Positionen der Linealbeschriftung von `from` bis einschließlich `to`
+/// (auch negativ, für ein Motiv, das über das Bett hinausragt).
+pub fn ruler_range(from_mm: f32, to_mm: f32, step_mm: f32) -> Vec<f32> {
+    let first = (from_mm / step_mm - 1e-3).ceil() as i64;
+    let last = (to_mm / step_mm + 1e-3).floor() as i64;
+    (first..=last).map(|i| i as f32 * step_mm).collect()
+}
+
 /// Zulässige Positionen der Seite, damit die Zeichnung auf dem Bett bleibt
 /// (wie Java darf die leere Seite darüber hinausragen); `x` bzw. `y` der
 /// Seite, `[kleinste, größte]`. Ist die Zeichnung größer als das Bett, liegt
@@ -360,6 +368,11 @@ mod tests {
         assert_eq!(ruler_label(12.5, 0.1), "12.5");
         assert_eq!(ruler_marks(600.0, 200.0), vec![0.0, 200.0, 400.0, 600.0]);
         assert_eq!(ruler_marks(650.0, 100.0).len(), 7);
+        assert_eq!(
+            ruler_range(-150.0, 250.0, 100.0),
+            vec![-100.0, 0.0, 100.0, 200.0]
+        );
+        assert_eq!(ruler_range(0.0, 600.0, 200.0), ruler_marks(600.0, 200.0));
     }
 
     fn motif() -> Project {

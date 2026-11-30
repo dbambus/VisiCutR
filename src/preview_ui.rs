@@ -421,6 +421,8 @@ pub fn fingerprint(project: &Project) -> u64 {
     let mut writer = HashWriter(Default::default());
     // Streaming avoids copying a large embedded SVG.
     let _ = serde_json::to_writer(&mut writer, project);
+    // Not saved with the project, but changes the job.
+    std::hash::Hasher::write_u8(&mut writer.0, u8::from(project.clip_to_bed));
     writer.0.finish()
 }
 

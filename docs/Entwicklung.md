@@ -43,6 +43,10 @@ lokalen Checkout der FAU-Einstellungen wiederholen. 0 mm bedeutet in
 den FAU-Profilen „nicht festgelegt“ und wird entsprechend angezeigt.
 Profile mit 0 % Leistung werden nicht als übernehmbare Presets angeboten.
 
+Hinweise, Rückfragen und Banner der Oberfläche folgen der Richtlinie
+[UI-Hinweise](UI-Hinweise.md) (Aufbau, Knopfreihenfolge, nie zwei Dialoge
+übereinander, Prüfung per Bildschirmaufnahme).
+
 Details und fehlende Funktionen: [LTT-Protokoll](LTT-Protokoll.md).
 Lizenz: LGPL-3.0-or-later, siehe `../COPYING.LESSER`.
 

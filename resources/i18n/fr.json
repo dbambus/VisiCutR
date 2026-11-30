@@ -1079,5 +1079,17 @@
   "Seine Einstellungen und die Kamerakalibrierung gehen verloren.": "Ses réglages et l’étalonnage de la caméra seront perdus.",
   "{count} Objekte mit ungültigen Koordinaten wurden ausgelassen": "{count} objets aux coordonnées invalides ont été ignorés",
   "{label}: Durchgänge (1 bis 100) oder weitere Parametersätze (höchstens 15, Leistung 0 bis 100 %, Geschwindigkeit 0,1 bis 100 %) ungültig": "{label} : passes (1 à 100) ou jeux de paramètres supplémentaires (15 au plus, puissance 0 à 100 %, vitesse 0,1 à 100 %) invalides",
-  "{label}: Geschwindigkeit muss zwischen 0,1 und 100 % liegen": "{label} : la vitesse doit être comprise entre 0,1 et 100 %"
+  "{label}: Geschwindigkeit muss zwischen 0,1 und 100 % liegen": "{label} : la vitesse doit être comprise entre 0,1 et 100 %",
+  "Ablehnen": "Refuser",
+  "Akzeptieren und abschneiden": "Accepter et rogner",
+  "Akzeptieren: Nur der Teil auf dem Bett wird gelasert, der Rest wird am Bettrand abgeschnitten (rot schraffiert angezeigt).": "Accepter : seule la partie sur le plateau est gravée, le reste est coupé au bord du plateau (hachuré en rouge).",
+  "Auf Bauraum skalieren": "Mettre à l’échelle de la zone de travail",
+  "Auf den Bauraum skaliert ({percent} %)": "Mis à l’échelle de la zone de travail ({percent} %)",
+  "Das Motiv ist größer als der Bauraum: Nur der Teil auf dem Bett wird gelasert, der Rest wird abgeschnitten.": "Le motif est plus grand que la zone de travail : seule la partie sur le plateau est gravée, le reste est rogné.",
+  "Die Zeichnung ist {width} × {height} mm groß, der Bauraum nur {bed_width} × {bed_height} mm.": "Le dessin mesure {width} × {height} mm, la zone de travail seulement {bed_width} × {bed_height} mm.",
+  "Motiv ist größer als der Bauraum": "Le motif est plus grand que la zone de travail",
+  "Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren": "Le motif est plus grand que la zone de travail : rogner ou mettre à l’échelle lors de l’envoi",
+  "Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten": "Le motif est plus grand que la zone de travail : la partie hachurée en rouge est rognée",
+  "Schritt liegt ganz außerhalb des Bauraums": "L’étape se trouve entièrement hors de la zone de travail",
+  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation} : une étape se trouve entièrement hors de la zone de travail et est omise"
 }

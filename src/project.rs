@@ -196,6 +196,11 @@ pub struct Project {
     /// Position of the active part in the list of all parts.
     #[serde(default)]
     pub active_part: usize,
+    /// The user accepted that drawings reaching past the bed are cut off at
+    /// its edge; only what lies on the bed is processed. Asked again for
+    /// every session, never saved.
+    #[serde(skip)]
+    pub clip_to_bed: bool,
     /// The other parts, in list order without the active one. Like VisiCut's
     /// PlfParts each has its own position, size and assignment; all parts
     /// are lasered together, one LTT job per operation.
@@ -572,6 +577,7 @@ impl TryFrom<ProjectFile> for Project {
             part_parametric: file.part_parametric,
             part_text: file.part_text,
             active_part: file.active_part.min(file.parts.len()),
+            clip_to_bed: false,
             parts: file.parts,
         })
     }
@@ -657,6 +663,7 @@ impl Default for Project {
             part_parametric: None,
             part_text: None,
             active_part: 0,
+            clip_to_bed: false,
             parts: Vec::new(),
         }
     }
@@ -664,8 +671,36 @@ impl Default for Project {
 
 impl Project {
     pub fn validate(&self) -> Result<(), ProjectError> {
+        self.validate_placement(self.clip_to_bed)
+    }
+
+    /// Like [`Self::validate`], but as if cutting off at the bed edge were
+    /// accepted: only drawings that miss the bed entirely fail.
+    pub fn validate_clipped(&self) -> Result<(), ProjectError> {
+        self.validate_placement(true)
+    }
+
+    /// The drawing reaches past the bed and cutting it off there has not
+    /// been accepted yet; with it the project would be valid.
+    pub fn needs_clipping(&self) -> bool {
+        !self.clip_to_bed
+            && matches!(
+                self.validate(),
+                Err(ProjectError::OutsideBed | ProjectError::PartOutsideBed(_))
+            )
+            && self.validate_clipped().is_ok()
+    }
+
+    fn validate_placement(&self, clip: bool) -> Result<(), ProjectError> {
         self.validate_document()?;
-        if !self.fits_bed(
+        let placed = |svg: &str, x: f32, y: f32, width: f32, height: f32| {
+            if clip {
+                self.touches_bed(svg, x, y, width, height)
+            } else {
+                self.fits_bed(svg, x, y, width, height)
+            }
+        };
+        if !placed(
             &self.svg,
             self.x_mm,
             self.y_mm,
@@ -688,7 +723,7 @@ impl Project {
             {
                 return Err(ProjectError::EmptyPart(part.name.clone()));
             }
-            if !self.fits_bed(
+            if !placed(
                 &part.svg,
                 part.x_mm,
                 part.y_mm,
@@ -711,6 +746,84 @@ impl Project {
             && top >= -0.001
             && right <= self.bed_width_mm + 0.001
             && bottom <= self.bed_height_mm + 0.001
+    }
+
+    /// Part of the drawing lies on the bed (the rest is cut off at its edge).
+    fn touches_bed(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> bool {
+        let [left, top, right, bottom] = content_on_bed(svg, x, y, width, height);
+        x.is_finite()
+            && y.is_finite()
+            && left < self.bed_width_mm
+            && top < self.bed_height_mm
+            && right > 0.0
+            && bottom > 0.0
+    }
+
+    /// Bed position `[left, top, right, bottom]` (mm) of the drawings of all
+    /// parts together, or `None` without artwork.
+    pub fn content_extent(&self) -> Option<[f32; 4]> {
+        self.all_parts()
+            .iter()
+            .map(|p| content_on_bed(&p.svg, p.x_mm, p.y_mm, p.width_mm, p.height_mm))
+            .filter(|r| r.iter().all(|v| v.is_finite()))
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+    }
+
+    /// How far the drawings reach past the bed, `[left, top, right,
+    /// bottom]` in mm (0 where they stay on it).
+    pub fn bed_overflow(&self) -> [f32; 4] {
+        let Some([left, top, right, bottom]) = self.content_extent() else {
+            return [0.0; 4];
+        };
+        [
+            (-left).max(0.0),
+            (-top).max(0.0),
+            (right - self.bed_width_mm).max(0.0),
+            (bottom - self.bed_height_mm).max(0.0),
+        ]
+    }
+
+    /// Shrinks all parts together, keeping their layout and proportions, so
+    /// their drawings fit on the bed, and moves them onto it. Returns the
+    /// factor (1 when nothing had to shrink).
+    pub fn scale_to_bed(&mut self) -> f32 {
+        let Some([left, top, right, bottom]) = self.content_extent() else {
+            return 1.0;
+        };
+        let (width, height) = (right - left, bottom - top);
+        // Slightly smaller, so rounding cannot leave a hair outside.
+        let factor = (self.bed_width_mm / width).min(self.bed_height_mm / height);
+        let factor = if factor >= 1.0 { 1.0 } else { factor * 0.9999 };
+        let new_left = left.clamp(0.0, (self.bed_width_mm - width * factor).max(0.0));
+        let new_top = top.clamp(0.0, (self.bed_height_mm - height * factor).max(0.0));
+        let fit = |x: &mut f32, y: &mut f32, w: &mut f32, h: &mut f32| {
+            *x = new_left + (*x - left) * factor;
+            *y = new_top + (*y - top) * factor;
+            *w *= factor;
+            *h *= factor;
+        };
+        fit(
+            &mut self.x_mm,
+            &mut self.y_mm,
+            &mut self.width_mm,
+            &mut self.height_mm,
+        );
+        for part in &mut self.parts {
+            fit(
+                &mut part.x_mm,
+                &mut part.y_mm,
+                &mut part.width_mm,
+                &mut part.height_mm,
+            );
+        }
+        factor
     }
 
     /// Whether any part has artwork (the active part is never empty while
@@ -872,6 +985,7 @@ impl Project {
             part_parametric: None,
             part_text: None,
             active_part: 0,
+            clip_to_bed: self.clip_to_bed,
             parts: Vec::new(),
         };
         view.set_active(part.clone());
@@ -1092,6 +1206,34 @@ mod tests {
         assert!(p.validate().is_err());
         p.x_mm = f32::NAN;
         assert!(p.validate().is_err());
+    }
+    #[test]
+    fn oversized_drawing_is_clipped_or_scaled_to_the_bed() {
+        let mut p = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="800mm" height="800mm" viewBox="0 0 800 800"><rect x="0" y="0" width="800" height="800" fill="none" stroke="black"/></svg>"#.into(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 800.0,
+            height_mm: 800.0,
+            ..Default::default()
+        };
+        assert!(matches!(p.validate(), Err(ProjectError::OutsideBed)));
+        assert!(p.needs_clipping());
+        let overflow = p.bed_overflow();
+        assert!((overflow[3] - 200.0).abs() < 1e-3 && overflow[..3] == [0.0; 3]);
+        // Accepted: valid while some of it lies on the bed.
+        let mut clipped = p.clone();
+        clipped.clip_to_bed = true;
+        assert!(clipped.validate().is_ok());
+        assert!(!clipped.needs_clipping());
+        clipped.y_mm = 600.0;
+        assert!(clipped.validate().is_err());
+        // Scaled: 600 × 600 mm on the bed.
+        let factor = p.scale_to_bed();
+        assert!((factor - 0.75).abs() < 1e-3, "{factor}");
+        assert!(p.validate().is_ok(), "{:?}", p.content_extent());
+        assert!((p.height_mm - 600.0).abs() < 0.1);
+        assert!(!p.needs_clipping());
     }
     #[test]
     fn only_the_drawing_has_to_lie_on_the_bed() {

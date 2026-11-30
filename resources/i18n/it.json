@@ -1079,5 +1079,17 @@
   "Seine Einstellungen und die Kamerakalibrierung gehen verloren.": "Le sue impostazioni e la calibrazione della fotocamera andranno perse.",
   "{count} Objekte mit ungültigen Koordinaten wurden ausgelassen": "{count} oggetti con coordinate non valide sono stati tralasciati",
   "{label}: Durchgänge (1 bis 100) oder weitere Parametersätze (höchstens 15, Leistung 0 bis 100 %, Geschwindigkeit 0,1 bis 100 %) ungültig": "{label}: passate (da 1 a 100) o ulteriori set di parametri (al massimo 15, potenza da 0 a 100 %, velocità da 0,1 a 100 %) non validi",
-  "{label}: Geschwindigkeit muss zwischen 0,1 und 100 % liegen": "{label}: la velocità deve essere compresa tra 0,1 e 100 %"
+  "{label}: Geschwindigkeit muss zwischen 0,1 und 100 % liegen": "{label}: la velocità deve essere compresa tra 0,1 e 100 %",
+  "Ablehnen": "Rifiuta",
+  "Akzeptieren und abschneiden": "Accetta e ritaglia",
+  "Akzeptieren: Nur der Teil auf dem Bett wird gelasert, der Rest wird am Bettrand abgeschnitten (rot schraffiert angezeigt).": "Accetta: viene lavorata solo la parte sul piano, il resto viene tagliato al bordo del piano (tratteggiato in rosso).",
+  "Auf Bauraum skalieren": "Scala all’area di lavoro",
+  "Auf den Bauraum skaliert ({percent} %)": "Scalato all’area di lavoro ({percent} %)",
+  "Das Motiv ist größer als der Bauraum: Nur der Teil auf dem Bett wird gelasert, der Rest wird abgeschnitten.": "Il motivo è più grande dell’area di lavoro: viene lavorata solo la parte sul piano, il resto viene ritagliato.",
+  "Die Zeichnung ist {width} × {height} mm groß, der Bauraum nur {bed_width} × {bed_height} mm.": "Il disegno misura {width} × {height} mm, l’area di lavoro solo {bed_width} × {bed_height} mm.",
+  "Motiv ist größer als der Bauraum": "Il motivo è più grande dell’area di lavoro",
+  "Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren": "Il motivo è più grande dell’area di lavoro: ritagliare o scalare all’invio",
+  "Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten": "Il motivo è più grande dell’area di lavoro: la parte tratteggiata in rosso viene ritagliata",
+  "Schritt liegt ganz außerhalb des Bauraums": "Il passaggio si trova interamente fuori dall’area di lavoro",
+  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation}: un passaggio si trova interamente fuori dall’area di lavoro e viene saltato"
 }

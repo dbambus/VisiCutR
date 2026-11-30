@@ -626,3 +626,90 @@ pub fn tool_window(
         },
     );
 }
+
+// Dialoge nach docs/UI-Hinweise.md: zwei Rahmen, Titel und Text zentriert,
+// Knöpfe mittig mit der Hauptaktion rechts.
+
+/// Rahmen und Symbol von Hinweisen auf Fehler.
+pub const ALERT_RED: Color32 = Color32::from_rgb(205, 40, 40);
+
+/// Breite des Inhalts aller Dialoge.
+pub const DIALOG_WIDTH: f32 = 460.0;
+
+/// Modaler Dialog: außen der Popup-Rahmen, innen ein Rahmen in `color`
+/// ([`ACCENT`] für Rückfragen, [`ALERT_RED`] für Hinweise auf Fehler).
+pub fn dialog<R>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    color: Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::ModalResponse<R> {
+    let outer = egui::Frame::popup(&ctx.style()).inner_margin(5.0);
+    egui::Modal::new(id).frame(outer).show(ctx, |ui| {
+        egui::Frame::new()
+            .stroke(Stroke::new(2.0, color))
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(DIALOG_WIDTH);
+                add(ui)
+            })
+            .inner
+    })
+}
+
+/// Zentrierter Titel in Fettschrift; mit `warning` davor ein „⚠“ in
+/// `color` (Rückfragen, bei denen etwas verloren gehen oder abgeschnitten
+/// werden kann, und Hinweise).
+pub fn dialog_title(ui: &mut egui::Ui, title: &str, warning: bool, color: Color32) {
+    ui.vertical_centered(|ui| {
+        let mut job = egui::text::LayoutJob::default();
+        let size = 20.0;
+        if warning {
+            job.append(
+                "⚠  ",
+                0.0,
+                egui::TextFormat::simple(egui::FontId::proportional(size), color),
+            );
+        }
+        job.append(
+            title,
+            0.0,
+            egui::TextFormat::simple(bold(size), ui.visuals().strong_text_color()),
+        );
+        ui.label(job);
+    });
+    ui.add_space(6.0);
+}
+
+/// Zentrierter Text unter dem Titel.
+pub fn dialog_text(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
+    ui.vertical_centered(|ui| ui.label(text));
+}
+
+/// Knopf neben dem Hauptknopf, gleich hoch wie [`primary_button`].
+pub fn secondary_button(title: &str) -> egui::Button<'static> {
+    egui::Button::new(title.to_owned()).min_size(Vec2::new(0.0, 28.0))
+}
+
+/// Knopfzeile mittig unter dem Text. Reihenfolge beim Hinzufügen: links
+/// Abbrechen, rechts die Hauptaktion. Die Breite der Zeile steht erst nach
+/// dem Zeichnen fest; sie wird für das nächste Bild gemerkt.
+pub fn dialog_buttons<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(12.0);
+    let id = ui.id().with("dialog_buttons");
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    ui.horizontal(|ui| {
+        let indent = (ui.available_width() - known.unwrap_or(0.0)) / 2.0;
+        ui.add_space(indent.max(0.0));
+        let start = ui.cursor().min.x;
+        let result = add(ui);
+        let width = ui.min_rect().right() - start;
+        if known.is_none_or(|w| (w - width).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(id, width));
+            ui.ctx().request_repaint();
+        }
+        result
+    })
+    .inner
+}

@@ -896,22 +896,32 @@ fn device_list(ui: &mut egui::Ui, draft: &mut DeviceStore, editing: &mut usize, 
             };
             let name = draft.devices.get(index).map(|d| d.name.clone());
             let mut answer = None;
-            let modal = egui::Modal::new(asking).show(ui.ctx(), |ui| {
-                ui.set_max_width(360.0);
-                ui.heading(tr!(
-                    "Lasercutter „{name}“ entfernen?",
-                    name = name.clone().unwrap_or_default()
-                ));
-                ui.label(tr(
-                    "Seine Einstellungen und die Kamerakalibrierung gehen verloren.",
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Entfernen")).clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button(tr("Abbrechen")).clicked() {
+            let modal = crate::form::dialog(ui.ctx(), asking, crate::form::ACCENT, |ui| {
+                crate::form::dialog_title(
+                    ui,
+                    &tr!(
+                        "Lasercutter „{name}“ entfernen?",
+                        name = name.clone().unwrap_or_default()
+                    ),
+                    true,
+                    crate::form::ACCENT,
+                );
+                crate::form::dialog_text(
+                    ui,
+                    tr("Seine Einstellungen und die Kamerakalibrierung gehen verloren."),
+                );
+                crate::form::dialog_buttons(ui, |ui| {
+                    if ui
+                        .add(crate::form::secondary_button(tr("Abbrechen")))
+                        .clicked()
+                    {
                         answer = Some(false);
+                    }
+                    if ui
+                        .add(crate::form::primary_button(tr("Entfernen")))
+                        .clicked()
+                    {
+                        answer = Some(true);
                     }
                 });
             });

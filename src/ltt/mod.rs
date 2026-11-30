@@ -462,12 +462,19 @@ pub fn prepare_with(project: &Project, single_job: bool) -> Result<PreparedJob, 
             timeline: &mut timeline,
             warnings: &mut warnings,
         };
-        let output = write_job(&mut job, project, &views, &group, single_job, &mut steps)?;
+        let Some(output) = write_job(&mut job, project, &views, &group, single_job, &mut steps)?
+        else {
+            // Everything of this job lies past the bed edge.
+            continue;
+        };
         total_bytes = total_bytes.saturating_add(output.bytes.len());
         if total_bytes > 256 * 1024 * 1024 {
             return Err(LttError::OrderTooLarge);
         }
         jobs.push(output);
+    }
+    if jobs.is_empty() {
+        return Err(LttError::NothingSelected);
     }
     Ok(PreparedJob {
         jobs,
@@ -527,6 +534,12 @@ fn max_overscan<'a>(parts: impl IntoIterator<Item = &'a Part>) -> f32 {
 /// Hints for the whole order: rotary clearance, experimental settings.
 fn job_warnings(project: &Project, parts: &[Part], frame: Frame) -> Vec<String> {
     let mut warnings = Vec::new();
+    if project.clip_to_bed && project.bed_overflow().iter().any(|v| *v > 0.0) {
+        warnings.push(
+            tr("Das Motiv ist größer als der Bauraum: Nur der Teil auf dem Bett wird gelasert, der Rest wird abgeschnitten.")
+                .into(),
+        );
+    }
     if project.rotary_axis {
         let overscan = max_overscan(parts);
         let left = frame.width / 2.0 + overscan.min(frame.x);
@@ -600,7 +613,7 @@ fn write_job(
     group: &[&Part],
     single_job: bool,
     steps: &mut Vec<PreparedStep>,
-) -> Result<OutputJob, LttError> {
+) -> Result<Option<OutputJob>, LttError> {
     let operation = group[0].operation;
     let name = if single_job {
         device_job_name("Job", &project.name)
@@ -623,19 +636,31 @@ fn write_job(
     let mut bounds: Option<Bounds> = None;
     job.timeline.start_job(HOME_MM);
     for part in group {
-        let (step, part_bounds) = append_part(job, &views[part.source], part, &name)?;
+        let (step, part_bounds) = match append_part(job, &views[part.source], part, &name) {
+            Err(LttError::ClippedAway) => {
+                job.warnings.push(tr!(
+                    "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt",
+                    operation = operation_name(part.operation)
+                ));
+                continue;
+            }
+            result => result?,
+        };
         steps.push(step);
         bounds = Some(bounds.map_or(part_bounds, |b| b.union(part_bounds)));
     }
+    let Some(bounds) = bounds else {
+        return Ok(None);
+    };
     let body = std::mem::take(&mut job.body);
-    let mut out = header(project, overscan, &name, bounds.unwrap_or_default(), pitch);
+    let mut out = header(project, overscan, &name, bounds, pitch);
     out.extend(body);
     finish(&mut out)?;
-    Ok(OutputJob {
+    Ok(Some(OutputJob {
         name,
         operation,
         bytes: out,
-    })
+    }))
 }
 
 /// Like VisiCut's job name: one output character per UTF-16 unit, so an
@@ -796,10 +821,30 @@ fn vector_part_paths(
     } else {
         geometry::laser_script(source)?
     };
-    let paths = match &script {
+    let mut paths = match &script {
         Some(script) => script.iter().map(|p| p.points.clone()).collect(),
         None => part.vector_paths(source)?,
     };
+    // Accepted overflow: only what lies on the bed is cut.
+    let script = match script {
+        Some(script) if project.clip_to_bed => {
+            let clipped = clip_script(script);
+            paths = clipped.iter().map(|p| p.points.clone()).collect();
+            Some(clipped)
+        }
+        script => {
+            if project.clip_to_bed {
+                paths = paths
+                    .iter()
+                    .flat_map(|path| geometry::clip_to_rect(path, BED_RECT))
+                    .collect();
+            }
+            script
+        }
+    };
+    if project.clip_to_bed && paths.is_empty() {
+        return Err(LttError::ClippedAway);
+    }
     // Optional: parts that run along an earlier line of this step are
     // cut once (passes and parameter sets still repeat everything).
     let (paths, duplicates) = if project.remove_duplicate_lines && script.is_none() {
@@ -815,6 +860,44 @@ fn vector_part_paths(
         paths,
         duplicates,
     })
+}
+
+/// The bed in mm as `[left, top, right, bottom]`.
+const BED_RECT: [f64; 4] = [0.0, 0.0, BED_WIDTH, BED_HEIGHT];
+
+/// A LaserScript cut off at the bed edge: a line split there continues as
+/// a new path after a move; the `set` calls of a line that lies entirely
+/// past the edge go to the next line, its final ones to the last line.
+fn clip_script(script: Vec<geometry::ScriptPath>) -> Vec<geometry::ScriptPath> {
+    let mut clipped: Vec<geometry::ScriptPath> = Vec::new();
+    let mut pending = Vec::new();
+    for path in script {
+        let pieces = geometry::clip_to_rect(&path.points, BED_RECT);
+        pending.extend(path.sets);
+        if pieces.is_empty() {
+            if let Some(last) = clipped.last_mut() {
+                last.after.extend(path.after);
+            }
+            continue;
+        }
+        let count = pieces.len();
+        for (index, points) in pieces.into_iter().enumerate() {
+            let joined = index == 0
+                && path.joined
+                && clipped.last().and_then(|p| p.points.last()) == points.first();
+            clipped.push(geometry::ScriptPath {
+                points,
+                sets: std::mem::take(&mut pending),
+                after: if index + 1 == count {
+                    path.after.clone()
+                } else {
+                    Vec::new()
+                },
+                joined,
+            });
+        }
+    }
+    clipped
 }
 
 /// Size limit and bed check of the vector paths; draws them into the preview.
@@ -1065,7 +1148,27 @@ fn append_raster_part(
     part: &Part,
     source: &Project,
 ) -> Result<PartOutput, LttError> {
-    let (pixmap, area) = render_raster(source, part.operation, part.raster.pitch())?;
+    let pitch = part.raster.pitch();
+    // Accepted overflow: only the bed is rendered, minus the room the
+    // engrave line shift needs at the left and right edge.
+    let clip = project.clip_to_bed.then(|| {
+        let dpi = MACHINE_DPI / pitch as f64;
+        let spare = part
+            .sets
+            .iter()
+            .map(|set| {
+                let offset = engrave_shift_pixels(&project.machine, set.speed_percent, dpi);
+                let shift =
+                    engrave_shift_px_at(&project.machine, set.speed_percent, part.shift_px, dpi);
+                (offset.abs().ceil() as i32).max(shift.abs())
+            })
+            .max()
+            .unwrap_or(0) as f64
+            + 8.0;
+        let px = |mm: f64| (mm * dpi / 25.4).floor();
+        [spare, 0.0, px(BED_WIDTH) - spare, px(BED_HEIGHT) - 1.0]
+    });
+    let (pixmap, area) = render_raster(source, part.operation, pitch, clip)?;
     // RasterizableJobPart: start point plus image size, px2mm.
     let mm = |px: i32| area.mm(px);
     let bounds = Bounds {
@@ -1393,6 +1496,7 @@ fn render_raster(
     project: &Project,
     operation: Operation,
     pitch: i32,
+    clip: Option<[f64; 4]>,
 ) -> Result<(tiny_skia::Pixmap, RasterArea), LttError> {
     let smooth = operation == Operation::Engrave3d;
     let options = usvg::Options {
@@ -1418,8 +1522,16 @@ fn render_raster(
     let to_px_x = |u: f32| (sx * f64::from(u) + f64::from(project.x_mm)) * f;
     let to_px_y = |u: f32| (sy * f64::from(u) + f64::from(project.y_mm)) * f;
     let bbox = content_bounds(tree.root()).ok_or(LttError::NoDarkPixels)?;
-    let (x0, y0) = (to_px_x(bbox.left()), to_px_y(bbox.top()));
-    let (x1, y1) = (to_px_x(bbox.right()), to_px_y(bbox.bottom()));
+    let (mut x0, mut y0) = (to_px_x(bbox.left()), to_px_y(bbox.top()));
+    let (mut x1, mut y1) = (to_px_x(bbox.right()), to_px_y(bbox.bottom()));
+    // Cut off at the bed edge (`[left, top, right, bottom]` in pixels).
+    if let Some([left, top, right, bottom]) = clip {
+        (x0, y0) = (x0.max(left), y0.max(top));
+        (x1, y1) = (x1.min(right), y1.min(bottom));
+        if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+            return Err(LttError::ClippedAway);
+        }
+    }
     let area = RasterArea {
         x: x0 as i32,
         y: y0 as i32,
@@ -2707,6 +2819,50 @@ mod tests {
         let prepared = prepare(&p).unwrap();
         assert!(prepared.jobs[0].bytes.windows(2).any(|b| b == [0x1b, 0x30]));
         assert!(prepared.description.contains("Gravurzeilen"));
+    }
+    #[test]
+    fn accepted_overflow_is_cut_off_at_the_bed_edge() {
+        let oversized = |operation: Operation, paint: &str| Project {
+            operation,
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 800.0,
+            height_mm: 800.0,
+            svg: format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="800mm" height="800mm" viewBox="0 0 800 800"><rect x="100" y="550" width="100" height="100" {paint}/><rect x="100" y="700" width="50" height="50" {paint}/></svg>"#
+            ),
+            ..sample()
+        };
+        for (operation, paint) in [
+            (Operation::Cut, r#"fill="none" stroke="black""#),
+            (Operation::Engrave, r#"fill="black""#),
+        ] {
+            let mut p = oversized(operation, paint);
+            assert!(prepare(&p).is_err());
+            p.clip_to_bed = true;
+            let prepared = prepare(&p).unwrap_or_else(|e| panic!("{operation:?}: {e}"));
+            assert!(
+                prepared
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("abgeschnitten")),
+                "{:?}",
+                prepared.warnings
+            );
+            // Nothing of the job reaches past the bed.
+            let max_y = prepared
+                .timeline
+                .programs
+                .iter()
+                .flat_map(|p| &p.motions)
+                .filter(|m| m.kind != MotionKind::Travel)
+                .flat_map(|m| [m.from_mm[1], m.to_mm[1]])
+                .fold(0.0, f64::max);
+            assert!(
+                max_y > 500.0 && max_y <= BED_HEIGHT + 1e-6,
+                "{operation:?}: {max_y}"
+            );
+        }
     }
     #[test]
     fn engraving_rows_outside_the_bed_in_y_are_refused() {

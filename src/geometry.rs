@@ -1508,6 +1508,132 @@ fn subdivide_cubic(c: &[f64]) -> (Vec<f64>, Vec<f64>) {
     )
 }
 
+/// The pieces of a contour that lie in the rectangle `[left, top, right,
+/// bottom]`, cut off at its edge (Liang–Barsky per segment). A closed
+/// contour that starts inside stays one piece across its start.
+pub fn clip_to_rect(contour: &[Point], rect: [f64; 4]) -> Vec<Contour> {
+    let [left, top, right, bottom] = rect;
+    let inside = |p: Point| p[0] >= left && p[0] <= right && p[1] >= top && p[1] <= bottom;
+    if contour.len() < 2 {
+        return contour
+            .iter()
+            .copied()
+            .filter(|p| inside(*p))
+            .map(|p| vec![p])
+            .collect();
+    }
+    let clamp = |p: Point| [p[0].clamp(left, right), p[1].clamp(top, bottom)];
+    let mut pieces: Vec<Contour> = Vec::new();
+    let mut current: Contour = Vec::new();
+    for segment in contour.windows(2) {
+        let (a, b) = (segment[0], segment[1]);
+        let (d0, d1) = (b[0] - a[0], b[1] - a[1]);
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        let mut visible = true;
+        for (p, q) in [
+            (-d0, a[0] - left),
+            (d0, right - a[0]),
+            (-d1, a[1] - top),
+            (d1, bottom - a[1]),
+        ] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    visible = false;
+                    break;
+                }
+            } else {
+                let t = q / p;
+                if p < 0.0 {
+                    t0 = t0.max(t);
+                } else {
+                    t1 = t1.min(t);
+                }
+                if t0 > t1 {
+                    visible = false;
+                    break;
+                }
+            }
+        }
+        if !visible {
+            if current.len() > 1 {
+                pieces.push(std::mem::take(&mut current));
+            }
+            current.clear();
+            continue;
+        }
+        let start = if t0 > 0.0 {
+            clamp([a[0] + t0 * d0, a[1] + t0 * d1])
+        } else {
+            a
+        };
+        let end = if t1 < 1.0 {
+            clamp([a[0] + t1 * d0, a[1] + t1 * d1])
+        } else {
+            b
+        };
+        if t0 > 0.0 && current.len() > 1 {
+            pieces.push(std::mem::take(&mut current));
+        }
+        if current.is_empty() {
+            current.push(start);
+        }
+        current.push(end);
+        if t1 < 1.0 {
+            if current.len() > 1 {
+                pieces.push(std::mem::take(&mut current));
+            }
+            current.clear();
+        }
+    }
+    if current.len() > 1 {
+        pieces.push(current);
+    }
+    // A closed contour cut open: its last piece runs on into the first.
+    let closed = contour.first() == contour.last();
+    if closed
+        && pieces.len() > 1
+        && inside(contour[0])
+        && pieces[0][0] == contour[0]
+        && pieces.last().and_then(|p| p.last()) == Some(&contour[0])
+    {
+        let first = pieces.remove(0);
+        pieces.last_mut().unwrap().extend_from_slice(&first[1..]);
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod clip_rect_tests {
+    use super::*;
+
+    const BED: [f64; 4] = [0.0, 0.0, 10.0, 10.0];
+
+    #[test]
+    fn keeps_contours_inside() {
+        let square = vec![[1.0, 1.0], [9.0, 1.0], [9.0, 9.0], [1.0, 9.0], [1.0, 1.0]];
+        assert_eq!(clip_to_rect(&square, BED), vec![square]);
+    }
+
+    #[test]
+    fn cuts_lines_at_the_edge() {
+        let line = vec![[5.0, 5.0], [15.0, 5.0], [15.0, 7.0], [5.0, 7.0]];
+        assert_eq!(
+            clip_to_rect(&line, BED),
+            vec![vec![[5.0, 5.0], [10.0, 5.0]], vec![[10.0, 7.0], [5.0, 7.0]]]
+        );
+        assert!(clip_to_rect(&[[11.0, 1.0], [20.0, 1.0]], BED).is_empty());
+    }
+
+    #[test]
+    fn closed_contour_stays_one_piece_across_its_start() {
+        let square = vec![[5.0, 5.0], [15.0, 5.0], [15.0, 8.0], [5.0, 8.0], [5.0, 5.0]];
+        assert_eq!(
+            clip_to_rect(&square, BED),
+            vec![vec![[10.0, 8.0], [5.0, 8.0], [5.0, 5.0], [10.0, 5.0]]]
+        );
+    }
+}
+
 #[cfg(test)]
 mod dash_tests {
     use super::*;

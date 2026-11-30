@@ -29,8 +29,8 @@ use visicut_core::{
 };
 
 const WARNING: Color32 = Color32::from_rgb(180, 75, 40);
-/// Rahmen und Symbol von Hinweisen.
-const ALERT_RED: Color32 = Color32::from_rgb(205, 40, 40);
+/// Banner über dem Bett: Senden geht, aber mit Rückfrage (siehe docs/UI-Hinweise.md).
+const BANNER_WARNING: Color32 = Color32::from_rgb(214, 120, 20);
 /// So lange bleibt der Hinweis nach dem Senden stehen.
 const SENT_NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -362,21 +362,18 @@ fn lab_offer_choices(ui: &mut egui::Ui, offer: &mut LabOffer) {
 
 /// „Übernehmen“ und „Abbrechen“ bzw. „Später“.
 fn lab_offer_buttons(ui: &mut egui::Ui, offer: &LabOffer) -> LabAnswer {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    form::dialog_buttons(ui, |ui| {
+        let cancel = ui
+            .add(form::secondary_button(if offer.update {
+                tr("Später")
+            } else {
+                tr("Abbrechen")
+            }))
+            .clicked();
         let apply = ui
             .add_enabled(
                 offer.devices || offer.materials || offer.templates || offer.watch,
                 form::primary_button(tr("Übernehmen")),
-            )
-            .clicked();
-        let cancel = ui
-            .add(
-                egui::Button::new(if offer.update {
-                    tr("Später")
-                } else {
-                    tr("Abbrechen")
-                })
-                .min_size(egui::vec2(0.0, 28.0)),
             )
             .clicked();
         if apply {
@@ -387,7 +384,6 @@ fn lab_offer_buttons(ui: &mut egui::Ui, offer: &LabOffer) -> LabAnswer {
             LabAnswer::Open
         }
     })
-    .inner
 }
 
 /// Aktionen, die ungesicherte Änderungen verwerfen würden.
@@ -743,6 +739,9 @@ struct Pending {
     /// Wartet auf die Bestätigung „Zwischenspeicher leeren“ (Anzahl Stände).
     clear_cache: Option<usize>,
     send: Option<PreparedJob>,
+    /// Zeichnung größer als der Bauraum: abschneiden, skalieren oder
+    /// abbrechen; danach läuft der Befehl (Senden, Export, Vorschau) weiter.
+    bed_overflow: Option<Command>,
     /// Rückfrage beim Beenden mit ungesicherter Materialbibliothek.
     library_quit: bool,
 }
@@ -754,6 +753,7 @@ impl Pending {
             || self.overwrite.is_some()
             || self.clear_cache.is_some()
             || self.send.is_some()
+            || self.bed_overflow.is_some()
             || self.library_quit
     }
 }
@@ -1188,27 +1188,20 @@ impl VisiCutR {
 
     /// Fragt, welche Teile der FabLab-Einstellungen übernommen werden.
     fn lab_window(&mut self, ctx: &egui::Context) {
+        // Wartet, solange ein anderer Dialog offen ist.
+        if self.messages.alert.is_some() || self.pending.asking() {
+            return;
+        }
         let Some(mut offer) = self.background.lab_offer.take() else {
             return;
         };
         let mut answer = LabAnswer::Open;
-        let outer = egui::Frame::popup(&ctx.style()).inner_margin(5.0);
-        let modal = egui::Modal::new(egui::Id::new("lab"))
-            .frame(outer)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(2.0, form::ACCENT))
-                    .corner_radius(7.0)
-                    .inner_margin(egui::Margin::symmetric(18, 14))
-                    .show(ui, |ui| {
-                        ui.set_width(460.0);
-                        lab_offer_title(ui, &offer);
-                        ui.add_space(10.0);
-                        lab_offer_choices(ui, &mut offer);
-                        ui.add_space(12.0);
-                        answer = lab_offer_buttons(ui, &offer);
-                    });
-            });
+        let modal = form::dialog(ctx, egui::Id::new("lab"), form::ACCENT, |ui| {
+            lab_offer_title(ui, &offer);
+            ui.add_space(10.0);
+            lab_offer_choices(ui, &mut offer);
+            answer = lab_offer_buttons(ui, &offer);
+        });
         match answer {
             LabAnswer::Apply => self.adopt_lab(offer),
             LabAnswer::Open if !modal.should_close() => self.background.lab_offer = Some(offer),
@@ -2621,6 +2614,10 @@ impl VisiCutR {
     /// Reiterwechsel; „Vorschau“ berechnet einen veralteten Auftrag neu.
     fn switch_page(&mut self, ctx: &egui::Context, page: Page) {
         self.navigation.page = page;
+        if page == Page::Preview && self.project.needs_clipping() {
+            self.pending.bed_overflow = Some(Command::Preview);
+            return;
+        }
         if page == Page::Preview && self.preview.outdated() && !self.project.svg.is_empty() {
             self.devices
                 .commit_draft(&mut self.project, &mut self.messages.status);
@@ -3201,6 +3198,12 @@ impl VisiCutR {
 
     fn run(&mut self, ctx: &egui::Context, command: Command) {
         if !self.enabled(command) {
+            return;
+        }
+        if matches!(command, Command::Export | Command::Send | Command::Preview)
+            && self.project.needs_clipping()
+        {
+            self.pending.bed_overflow = Some(command);
             return;
         }
         match command {
@@ -3900,8 +3903,30 @@ impl VisiCutR {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(20, 14))
             .show(ui, |ui| self.canvas_header(ui, &mut clicked));
-        // Probleme mit der Lage des Motivs stehen rot über dem Arbeitsbett.
-        if !self.project.svg.is_empty()
+        // Probleme mit der Lage des Motivs stehen rot über dem Arbeitsbett;
+        // ragt es nur über das Bett hinaus, ein Hinweis in Orange.
+        let overflow = !self.project.svg.is_empty()
+            && self.project.bed_overflow().iter().any(|v| *v > 0.0)
+            && (self.project.clip_to_bed || self.project.needs_clipping());
+        if overflow {
+            egui::Frame::new()
+                .fill(BANNER_WARNING)
+                .inner_margin(egui::Margin::symmetric(20, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.colored_label(
+                        Color32::WHITE,
+                        format!(
+                            "⚠ {}",
+                            if self.project.clip_to_bed {
+                                tr("Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten")
+                            } else {
+                                tr("Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren")
+                            }
+                        ),
+                    );
+                });
+        } else if !self.project.svg.is_empty()
             && let Err(e) = self.project.validate()
         {
             egui::Frame::new()
@@ -4269,17 +4294,30 @@ impl VisiCutR {
         const RULER: f32 = 30.0;
         const MARGIN: f32 = 14.0;
         let bed_mm = Vec2::new(self.project.bed_width_mm, self.project.bed_height_mm);
+        // Was über das Bett hinausragt, bleibt sichtbar (links, oben,
+        // rechts, unten in mm), solange Abschneiden ansteht oder gilt.
+        let [left, top, right, bottom] =
+            if self.project.clip_to_bed || self.project.needs_clipping() {
+                self.project.bed_overflow()
+            } else {
+                [0.0; 4]
+            };
+        let (before, after) = (Vec2::new(left, top), Vec2::new(right, bottom));
+        let extent_mm = bed_mm + before + after;
         let available = ui.available_size() - Vec2::splat(RULER + MARGIN);
         self.wheel_zoom(ui);
-        let scale = workspace::fit_scale([available.x, available.y], [bed_mm.x, bed_mm.y])
+        let scale = workspace::fit_scale([available.x, available.y], [extent_mm.x, extent_mm.y])
             * self.canvas.zoom;
         self.canvas.view_scale = scale;
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-            let size = bed_mm * scale + Vec2::splat(RULER + MARGIN);
+            let size = extent_mm * scale + Vec2::splat(RULER + MARGIN);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             self.free_area_menu(ui, &response, clicked);
             let view = BedView {
-                rect: Rect::from_min_size(rect.min + Vec2::splat(RULER), bed_mm * scale),
+                rect: Rect::from_min_size(
+                    rect.min + Vec2::splat(RULER) + before * scale,
+                    bed_mm * scale,
+                ),
                 scale,
             };
             // Neue Text-, Form- und Schild-Teile kommen in den sichtbaren Ausschnitt.
@@ -4289,11 +4327,29 @@ impl VisiCutR {
                 let size = shown.size() / scale;
                 self.canvas.visible_mm = [min[0], min[1], size.x, size.y];
             }
-            self.rulers(ui.painter(), view);
+            let full = Rect::from_min_max(
+                view.rect.min - before * scale,
+                view.rect.max + after * scale,
+            );
+            let overflowing = full != view.rect;
+            let shown = if overflowing {
+                full.intersect(ui.clip_rect())
+            } else {
+                shown
+            };
+            self.rulers(ui.painter(), view, [left, top, right, bottom]);
             let painter = ui.painter().with_clip_rect(shown);
+            if overflowing {
+                painter.rect_filled(full, 0.0, Color32::from_gray(232));
+            }
             self.paint_bed(&painter, view);
             match self.textures.active.as_ref().map(egui::TextureHandle::id) {
-                Some(texture) => self.motif_on_bed(ui, &painter, view, texture, clicked),
+                Some(texture) => {
+                    self.motif_on_bed(ui, &painter, view, texture, clicked);
+                    if overflowing {
+                        paint_cut_off(&painter, full, view.rect);
+                    }
+                }
                 None => {
                     let open = ui
                         .ctx()
@@ -4852,35 +4908,40 @@ impl VisiCutR {
         }
     }
 
-    /// Lineale mit mm-Beschriftung oben und links vom Bett.
-    fn rulers(&self, painter: &egui::Painter, view: BedView) {
+    /// Lineale mit mm-Beschriftung oben und links vom Bett; ragt das Motiv
+    /// über das Bett hinaus (`overflow`: links, oben, rechts, unten in mm),
+    /// reichen sie bis zu seinem Rand und stehen außen davor.
+    fn rulers(&self, painter: &egui::Painter, view: BedView, overflow: [f32; 4]) {
         let BedView { rect: bed, scale } = view;
+        let [left, top, right, bottom] = overflow;
+        let (edge_x, edge_y) = (bed.left() - left * scale, bed.top() - top * scale);
         let step = workspace::ruler_step_mm(scale);
         let color = Color32::from_gray(110);
         let font = egui::FontId::monospace(10.0);
         let tick = Stroke::new(1.0, Color32::from_gray(160));
-        for x in workspace::ruler_marks(self.project.bed_width_mm, step) {
+        for x in workspace::ruler_range(-left, self.project.bed_width_mm + right, step) {
             let px = bed.left() + x * scale;
-            painter.line_segment(
-                [Pos2::new(px, bed.top() - 6.0), Pos2::new(px, bed.top())],
-                tick,
-            );
+            painter.line_segment([Pos2::new(px, edge_y - 6.0), Pos2::new(px, edge_y)], tick);
             painter.text(
-                Pos2::new(px, bed.top() - 7.0),
+                Pos2::new(px, edge_y - 7.0),
                 egui::Align2::CENTER_BOTTOM,
                 workspace::ruler_label(x, step),
                 font.clone(),
                 color,
             );
         }
-        for y in workspace::ruler_marks(self.project.bed_height_mm, step) {
+        // Mit dem Nullpunkt unten links zählt y nach oben: der Überstand
+        // unter dem Bett hat negative Werte.
+        let (low, high) = if self.devices.origin_bottom_left() {
+            (-bottom, self.project.bed_height_mm + top)
+        } else {
+            (-top, self.project.bed_height_mm + bottom)
+        };
+        for y in workspace::ruler_range(low, high, step) {
             let py = self.ruler_y(view, y);
-            painter.line_segment(
-                [Pos2::new(bed.left() - 6.0, py), Pos2::new(bed.left(), py)],
-                tick,
-            );
+            painter.line_segment([Pos2::new(edge_x - 6.0, py), Pos2::new(edge_x, py)], tick);
             painter.text(
-                Pos2::new(bed.left() - 8.0, py),
+                Pos2::new(edge_x - 8.0, py),
                 egui::Align2::RIGHT_CENTER,
                 workspace::ruler_label(y, step),
                 font.clone(),
@@ -4888,7 +4949,7 @@ impl VisiCutR {
             );
         }
         painter.text(
-            bed.min - Vec2::splat(8.0),
+            Pos2::new(edge_x, edge_y) - Vec2::splat(8.0),
             egui::Align2::RIGHT_BOTTOM,
             "mm",
             font,
@@ -4898,15 +4959,27 @@ impl VisiCutR {
 
     /// Dialoge: Hinweis, ungesicherte Änderungen, Ersetzen, Senden.
     fn dialogs(&mut self, ctx: &egui::Context) {
-        self.library_quit_dialog(ctx);
-        self.replace_dialog(ctx);
-        self.import_overflow_dialog(ctx);
-        self.overwrite_dialog(ctx);
-        self.clear_cache_dialog(ctx);
-        self.send_dialog(ctx);
-        self.reading_dialog(ctx);
-        // Hinweise zuletzt, damit sie über anderen Dialogen liegen.
-        self.alert_dialog(ctx);
+        // Nie zwei Dialoge übereinander (docs/UI-Hinweise.md): ein Hinweis
+        // kommt zuerst, dann höchstens eine Rückfrage; die übrigen warten.
+        if self.messages.alert.is_some() {
+            self.alert_dialog(ctx);
+        } else if self.pending.library_quit {
+            self.library_quit_dialog(ctx);
+        } else if self.pending.replace.is_some() {
+            self.replace_dialog(ctx);
+        } else if self.pending.import.is_some() {
+            self.import_overflow_dialog(ctx);
+        } else if self.pending.overwrite.is_some() {
+            self.overwrite_dialog(ctx);
+        } else if self.pending.clear_cache.is_some() {
+            self.clear_cache_dialog(ctx);
+        } else if self.pending.bed_overflow.is_some() {
+            self.bed_overflow_dialog(ctx);
+        } else if self.pending.send.is_some() {
+            self.send_dialog(ctx);
+        } else {
+            self.reading_dialog(ctx);
+        }
     }
 
     /// Materialbibliothek vor dem Beenden sichern?
@@ -4916,20 +4989,25 @@ impl VisiCutR {
         }
         // Some(true): sichern, Some(false): verwerfen.
         let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::new("library_quit")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            ui.heading(tr("Änderungen an der Materialbibliothek sichern?"));
-            ui.label(tr("Nicht gesicherte Änderungen gehen verloren."));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Sichern")).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(tr("Nicht sichern")).clicked() {
+        let mut cancel = false;
+        let modal = form::dialog(ctx, egui::Id::new("library_quit"), form::ACCENT, |ui| {
+            form::dialog_title(
+                ui,
+                tr("Änderungen an der Materialbibliothek sichern?"),
+                true,
+                form::ACCENT,
+            );
+            form::dialog_text(ui, tr("Nicht gesicherte Änderungen gehen verloren."));
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
+                if ui
+                    .add(form::secondary_button(tr("Nicht sichern")))
+                    .clicked()
+                {
                     choice = Some(false);
                 }
-                if ui.button(tr("Abbrechen")).clicked() {
-                    ui.close();
+                if ui.add(form::primary_button(tr("Sichern"))).clicked() {
+                    choice = Some(true);
                 }
             });
         });
@@ -4950,7 +5028,7 @@ impl VisiCutR {
                     )),
                 }
             }
-            None if modal.should_close() => self.pending.library_quit = false,
+            None if cancel || modal.should_close() => self.pending.library_quit = false,
             None => {}
         }
     }
@@ -4961,23 +5039,26 @@ impl VisiCutR {
             return;
         };
         let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::new("replace")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            ui.heading(tr!(
-                "Änderungen an „{name}“ sichern?",
-                name = self.project.name
-            ));
-            ui.label(tr("Nicht gesicherte Änderungen gehen verloren."));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Sichern …")).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(tr("Nicht sichern")).clicked() {
+        let mut cancel = false;
+        let name = self.project.name.clone();
+        let modal = form::dialog(ctx, egui::Id::new("replace"), form::ACCENT, |ui| {
+            form::dialog_title(
+                ui,
+                &tr!("Änderungen an „{name}“ sichern?", name = name),
+                true,
+                form::ACCENT,
+            );
+            form::dialog_text(ui, tr("Nicht gesicherte Änderungen gehen verloren."));
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
+                if ui
+                    .add(form::secondary_button(tr("Nicht sichern")))
+                    .clicked()
+                {
                     choice = Some(false);
                 }
-                if ui.button(tr("Abbrechen")).clicked() {
-                    ui.close();
+                if ui.add(form::primary_button(tr("Sichern …"))).clicked() {
+                    choice = Some(true);
                 }
             });
         });
@@ -4990,7 +5071,7 @@ impl VisiCutR {
                 Err(e) => self.report(tr!("Sichern nicht möglich: {error}", error = e)),
             },
             Some(false) => self.perform(ctx, action),
-            None if modal.should_close() => self.background.launch_options = None,
+            None if cancel || modal.should_close() => self.background.launch_options = None,
             None => self.pending.replace = Some(action),
         }
     }
@@ -5002,29 +5083,42 @@ impl VisiCutR {
         };
         // Some(true): ganze Zeichnung, Some(false): nur die Fläche.
         let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::new("canvas_overflow")).show(ctx, |ui| {
-            ui.set_max_width(400.0);
-            ui.heading(tr("Zeichnung größer als die Zeichenfläche"));
-            ui.label(tr(
-                "Ein Teil der Zeichnung liegt außerhalb der Zeichenfläche der Datei. Was soll importiert werden?",
-            ));
+        let mut cancel = false;
+        let modal = form::dialog(ctx, egui::Id::new("canvas_overflow"), form::ACCENT, |ui| {
+            form::dialog_title(
+                ui,
+                tr("Zeichnung größer als die Zeichenfläche"),
+                true,
+                form::ACCENT,
+            );
+            form::dialog_text(
+                ui,
+                tr(
+                    "Ein Teil der Zeichnung liegt außerhalb der Zeichenfläche der Datei. Was soll importiert werden?",
+                ),
+            );
             if pending.paths.len() > 1 {
                 ui.add_space(4.0);
-                for name in &pending.names {
-                    ui.monospace(name);
-                }
-                ui.label(tr("Die Wahl gilt für alle genannten Dateien."));
+                ui.vertical_centered(|ui| {
+                    for name in &pending.names {
+                        ui.monospace(name);
+                    }
+                    ui.label(tr("Die Wahl gilt für alle genannten Dateien."));
+                });
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Alles importieren")).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(tr("Nur Zeichenfläche")).clicked() {
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
+                if ui
+                    .add(form::secondary_button(tr("Nur Zeichenfläche")))
+                    .clicked()
+                {
                     choice = Some(false);
                 }
-                if ui.button(tr("Abbrechen")).clicked() {
-                    ui.close();
+                if ui
+                    .add(form::primary_button(tr("Alles importieren")))
+                    .clicked()
+                {
+                    choice = Some(true);
                 }
             });
         });
@@ -5042,8 +5136,87 @@ impl VisiCutR {
                 }
                 self.fit_policy = None;
             }
-            None if modal.should_close() => {}
+            None if cancel || modal.should_close() => {}
             None => self.pending.import = Some(pending),
+        }
+    }
+
+    /// Zeichnung größer als der Bauraum: nur den Teil auf dem Bett lasern,
+    /// alles auf den Bauraum verkleinern oder abbrechen.
+    fn bed_overflow_dialog(&mut self, ctx: &egui::Context) {
+        let Some(command) = self.pending.bed_overflow.take() else {
+            return;
+        };
+        // Some(true): abschneiden, Some(false): skalieren.
+        let mut choice = None;
+        let mut reject = false;
+        let drawing = self
+            .project
+            .content_extent()
+            .map(|[l, t, r, b]| (r - l, b - t));
+        let bed = (self.project.bed_width_mm, self.project.bed_height_mm);
+        let modal = form::dialog(ctx, egui::Id::new("bed_overflow"), form::ACCENT, |ui| {
+            form::dialog_title(
+                ui,
+                tr("Motiv ist größer als der Bauraum"),
+                true,
+                form::ACCENT,
+            );
+            if let Some((width, height)) = drawing {
+                form::dialog_text(
+                    ui,
+                    tr!(
+                        "Die Zeichnung ist {width} × {height} mm groß, der Bauraum nur {bed_width} × {bed_height} mm.",
+                        width = format!("{width:.0}"),
+                        height = format!("{height:.0}"),
+                        bed_width = format!("{:.0}", bed.0),
+                        bed_height = format!("{:.0}", bed.1)
+                    ),
+                );
+            }
+            ui.add_space(4.0);
+            form::dialog_text(
+                ui,
+                tr(
+                    "Akzeptieren: Nur der Teil auf dem Bett wird gelasert, der Rest wird am Bettrand abgeschnitten (rot schraffiert angezeigt).",
+                ),
+            );
+            form::dialog_buttons(ui, |ui| {
+                reject = ui.add(form::secondary_button(tr("Ablehnen"))).clicked();
+                if ui
+                    .add(form::secondary_button(tr("Auf Bauraum skalieren")))
+                    .clicked()
+                {
+                    choice = Some(false);
+                }
+                if ui
+                    .add(form::primary_button(tr("Akzeptieren und abschneiden")))
+                    .clicked()
+                {
+                    choice = Some(true);
+                }
+            });
+        });
+        if reject {
+            return;
+        }
+        match choice {
+            Some(true) => {
+                self.project.clip_to_bed = true;
+                self.run(ctx, command);
+            }
+            Some(false) => {
+                self.checkpoint();
+                let factor = self.project.scale_to_bed();
+                self.file.dirty = true;
+                self.messages.status = tr!(
+                    "Auf den Bauraum skaliert ({percent} %)",
+                    percent = format!("{:.1}", factor * 100.0)
+                );
+                self.run(ctx, command);
+            }
+            None if modal.should_close() => {}
+            None => self.pending.bed_overflow = Some(command),
         }
     }
 
@@ -5053,22 +5226,31 @@ impl VisiCutR {
             return;
         };
         let mut replace = false;
-        let modal = egui::Modal::new(egui::Id::new("overwrite")).show(ctx, |ui| {
-            ui.heading(tr("Vorhandene LTT-Dateien ersetzen?"));
-            for name in &pending.existing {
-                ui.monospace(name);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                replace = ui.button(tr("Ersetzen")).clicked();
-                if ui.button(tr("Abbrechen")).clicked() {
-                    ui.close();
-                }
+        let mut cancel = false;
+        let modal = form::dialog(ctx, egui::Id::new("overwrite"), form::ACCENT, |ui| {
+            form::dialog_title(
+                ui,
+                tr("Vorhandene LTT-Dateien ersetzen?"),
+                true,
+                form::ACCENT,
+            );
+            ui.vertical_centered(|ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for name in &pending.existing {
+                            ui.monospace(name);
+                        }
+                    });
+            });
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
+                replace = ui.add(form::primary_button(tr("Ersetzen"))).clicked();
             });
         });
         if replace {
             self.write_export(pending);
-        } else if !modal.should_close() {
+        } else if !cancel && !modal.should_close() {
             self.pending.overwrite = Some(pending);
         }
     }
@@ -5079,23 +5261,28 @@ impl VisiCutR {
             return;
         };
         let mut clear = false;
-        let modal = egui::Modal::new(egui::Id::new("clear_cache")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            ui.heading(tr!("{count} ungesicherte Stände löschen?", count = count));
-            ui.label(tr(
-                "Die abgelegten Projekte im Zwischenspeicher werden endgültig gelöscht. Gesicherte Projekte und das geöffnete Projekt bleiben erhalten.",
-            ));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                clear = ui.button(tr("Löschen")).clicked();
-                if ui.button(tr("Abbrechen")).clicked() {
-                    ui.close();
-                }
+        let mut cancel = false;
+        let modal = form::dialog(ctx, egui::Id::new("clear_cache"), form::ACCENT, |ui| {
+            form::dialog_title(
+                ui,
+                &tr!("{count} ungesicherte Stände löschen?", count = count),
+                true,
+                form::ACCENT,
+            );
+            form::dialog_text(
+                ui,
+                tr(
+                    "Die abgelegten Projekte im Zwischenspeicher werden endgültig gelöscht. Gesicherte Projekte und das geöffnete Projekt bleiben erhalten.",
+                ),
+            );
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
+                clear = ui.add(form::primary_button(tr("Löschen"))).clicked();
             });
         });
         if clear {
             self.clear_cache();
-        } else if !modal.should_close() {
+        } else if !cancel && !modal.should_close() {
             self.pending.clear_cache = Some(count);
         }
     }
@@ -5117,15 +5304,11 @@ impl VisiCutR {
             return;
         }
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("reading")).show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr("Dateien werden gelesen …"));
-            });
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button(tr("Abbrechen")).clicked();
+        form::dialog(ctx, egui::Id::new("reading"), form::ACCENT, |ui| {
+            form::dialog_title(ui, tr("Dateien werden gelesen …"), false, form::ACCENT);
+            ui.vertical_centered(|ui| ui.spinner());
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
             });
         });
         if cancel {
@@ -5141,33 +5324,15 @@ impl VisiCutR {
         };
         let mut send = false;
         let mut cancel = false;
-        // Wie der Hinweis: Rahmen ein paar Punkte innerhalb des
-        // Fensterrands, in der Akzentfarbe.
-        let outer = egui::Frame::popup(&ctx.style()).inner_margin(5.0);
-        let modal = egui::Modal::new(egui::Id::new("send"))
-            .frame(outer)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(2.0, form::ACCENT))
-                    .corner_radius(7.0)
-                    .inner_margin(egui::Margin::symmetric(18, 14))
-                    .show(ui, |ui| {
-                        ui.set_width(460.0);
-                        self.send_summary(ui, &prepared);
-                        ui.add_space(12.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            send = ui
-                                .add(form::primary_button(&format!("✈ {}", tr("Senden"))))
-                                .clicked();
-                            cancel = ui
-                                .add(
-                                    egui::Button::new(tr("Abbrechen"))
-                                        .min_size(egui::vec2(0.0, 28.0)),
-                                )
-                                .clicked();
-                        });
-                    });
+        let modal = form::dialog(ctx, egui::Id::new("send"), form::ACCENT, |ui| {
+            self.send_summary(ui, &prepared);
+            form::dialog_buttons(ui, |ui| {
+                cancel = ui.add(form::secondary_button(tr("Abbrechen"))).clicked();
+                send = ui
+                    .add(form::primary_button(&format!("✈ {}", tr("Senden"))))
+                    .clicked();
             });
+        });
         if send {
             self.transmit(prepared);
         } else if !cancel && !modal.should_close() {
@@ -5190,52 +5355,24 @@ impl VisiCutR {
             return;
         };
         let mut close = false;
-        // Roter Rahmen ein paar Punkte innerhalb des Fensterrands, Inhalt
-        // zentriert.
-        let outer = egui::Frame::popup(&ctx.style()).inner_margin(5.0);
-        let modal = egui::Modal::new(egui::Id::new("alert"))
-            .frame(outer)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(2.0, ALERT_RED))
-                    .corner_radius(7.0)
-                    .inner_margin(egui::Margin::symmetric(18, 14))
-                    .show(ui, |ui| {
-                        ui.set_width(440.0);
-                        ui.vertical_centered(|ui| {
-                            let mut title = egui::text::LayoutJob::default();
-                            let size = 20.0;
-                            title.append(
-                                "⚠  ",
-                                0.0,
-                                egui::TextFormat::simple(
-                                    egui::FontId::proportional(size),
-                                    ALERT_RED,
-                                ),
-                            );
-                            title.append(
-                                tr("Hinweis"),
-                                0.0,
-                                egui::TextFormat::simple(
-                                    form::bold(size),
-                                    ui.visuals().strong_text_color(),
-                                ),
-                            );
-                            ui.label(title);
-                            ui.add_space(6.0);
-                            egui::ScrollArea::vertical()
-                                .max_height(320.0)
-                                .show(ui, |ui| ui.label(text));
-                            ui.add_space(10.0);
-                            close = ui.button(tr("OK")).clicked();
-                            if let Some(left) = left {
-                                let seconds = left.as_secs_f32().ceil() as u32;
-                                ui.weak(tr!("schließt in {seconds} s", seconds = seconds));
-                                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-                            }
-                        });
-                    });
+        let modal = form::dialog(ctx, egui::Id::new("alert"), form::ALERT_RED, |ui| {
+            form::dialog_title(ui, tr("Hinweis"), true, form::ALERT_RED);
+            ui.vertical_centered(|ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| ui.label(text));
             });
+            form::dialog_buttons(ui, |ui| {
+                close = ui.add(form::secondary_button(tr("OK"))).clicked();
+            });
+            if let Some(left) = left {
+                let seconds = left.as_secs_f32().ceil() as u32;
+                ui.vertical_centered(|ui| {
+                    ui.weak(tr!("schließt in {seconds} s", seconds = seconds))
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        });
         if close || modal.should_close() {
             self.messages.alert = None;
         }
@@ -5537,6 +5674,54 @@ impl BedView {
     }
 }
 
+/// Rot schraffiert, was außerhalb des Betts liegt und abgeschnitten wird;
+/// der Bettrand als rote Strichlinie.
+fn paint_cut_off(painter: &egui::Painter, full: Rect, bed: Rect) {
+    let red = Color32::from_rgb(210, 40, 40);
+    let strips = [
+        Rect::from_min_max(full.min, Pos2::new(bed.left(), full.bottom())),
+        Rect::from_min_max(Pos2::new(bed.right(), full.top()), full.max),
+        Rect::from_min_max(
+            Pos2::new(bed.left(), full.top()),
+            Pos2::new(bed.right(), bed.top()),
+        ),
+        Rect::from_min_max(
+            Pos2::new(bed.left(), bed.bottom()),
+            Pos2::new(bed.right(), full.bottom()),
+        ),
+    ];
+    for strip in strips.into_iter().filter(|r| r.is_positive()) {
+        let hatch = painter.with_clip_rect(painter.clip_rect().intersect(strip));
+        hatch.rect_filled(strip, 0.0, red.gamma_multiply(0.18));
+        const STEP: f32 = 12.0;
+        let stroke = Stroke::new(1.0, red.gamma_multiply(0.6));
+        let mut x = strip.left() - strip.height();
+        while x < strip.right() {
+            hatch.line_segment(
+                [
+                    Pos2::new(x, strip.bottom()),
+                    Pos2::new(x + strip.height(), strip.top()),
+                ],
+                stroke,
+            );
+            x += STEP;
+        }
+    }
+    let edge = bed.shrink(0.5);
+    painter.extend(egui::Shape::dashed_line(
+        &[
+            edge.left_top(),
+            edge.right_top(),
+            edge.right_bottom(),
+            edge.left_bottom(),
+            edge.left_top(),
+        ],
+        Stroke::new(2.0, red),
+        8.0,
+        4.0,
+    ));
+}
+
 /// Menüeintrag eines Befehls mit seinem Tastenkürzel.
 fn command_button(ui: &egui::Ui, command: Command) -> egui::Button<'static> {
     let button = egui::Button::new(command.title());
@@ -5608,10 +5793,11 @@ impl eframe::App for VisiCutR {
         self.poll_parameters(ctx);
         // Während des Lesens oder Erzeugens könnte das Ergebnis das Projekt
         // noch ändern.
+        // Ragt die Zeichnung nur über das Bett hinaus, fragt Senden nach.
         self.sendable = !self.busy()
             && self.background.reading.is_none()
             && self.background.parameters.is_none()
-            && self.project.validate().is_ok();
+            && (self.project.validate().is_ok() || self.project.needs_clipping());
         self.follow_device_origin();
         self.handle_close_request(ctx);
         self.take_dropped_files(ctx);

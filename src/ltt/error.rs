@@ -32,6 +32,9 @@ pub enum LttError {
     NoVectorPaths,
     /// A vector path leaves the bed.
     OutsideBed,
+    /// Cutting off at the bed edge left nothing of a step (it lies
+    /// entirely past the edge); the step is left out.
+    ClippedAway,
     /// A raster line (with overscan) would reach past the bed edge.
     TooCloseToEdge,
     NoDarkPixels,
@@ -106,6 +109,9 @@ impl fmt::Display for LttError {
             Self::NoVectorPaths => tr("Keine Vektorpfade zum Bearbeiten").to_string(),
             Self::OutsideBed => {
                 tr("SVG-Pfad liegt außerhalb des tatsächlichen LTT-Arbeitsbetts").to_string()
+            }
+            Self::ClippedAway => {
+                tr("Schritt liegt ganz außerhalb des Bauraums").to_string()
             }
             Self::TooCloseToEdge => {
                 tr("Gravur zu nahe am Bettrand; bitte Motiv weiter nach innen verschieben")

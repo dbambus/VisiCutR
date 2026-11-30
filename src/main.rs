@@ -3764,12 +3764,7 @@ impl VisiCutR {
                     if changed_x || changed_y {
                         // Eingetippt wird der absolute Maßstab; angewendet
                         // wird der Faktor gegenüber dem jetzigen.
-                        new_scale = Some(scale_factors(
-                            [sx, sy],
-                            current,
-                            proportional,
-                            changed_x,
-                        ));
+                        new_scale = Some(scale_factors([sx, sy], current, proportional, changed_x));
                     }
 
                     ui.label(tr("Größe"));
@@ -6268,8 +6263,14 @@ mod tests {
     #[test]
     fn scale_shows_the_absolute_percentage_of_the_original_size() {
         let natural = [50.0, 20.0];
-        assert_eq!(absolute_scale_percent([50.0, 20.0], natural), [100.0, 100.0]);
-        assert_eq!(absolute_scale_percent([100.0, 40.0], natural), [200.0, 200.0]);
+        assert_eq!(
+            absolute_scale_percent([50.0, 20.0], natural),
+            [100.0, 100.0]
+        );
+        assert_eq!(
+            absolute_scale_percent([100.0, 40.0], natural),
+            [200.0, 200.0]
+        );
         assert_eq!(absolute_scale_percent([25.0, 40.0], natural), [50.0, 200.0]);
     }
 
@@ -6292,11 +6293,20 @@ mod tests {
     #[test]
     fn scale_factors_are_relative_to_the_shown_percentage() {
         // Gleichmäßig: das Feld Y bestimmt den Faktor, wenn es geändert wurde.
-        assert_eq!(scale_factors([150.0, 50.0], [150.0, 100.0], true, false), (0.5, 0.5));
+        assert_eq!(
+            scale_factors([150.0, 50.0], [150.0, 100.0], true, false),
+            (0.5, 0.5)
+        );
         // Frei: jede Achse für sich.
-        assert_eq!(scale_factors([200.0, 50.0], [100.0, 100.0], false, true), (2.0, 0.5));
+        assert_eq!(
+            scale_factors([200.0, 50.0], [100.0, 100.0], false, true),
+            (2.0, 0.5)
+        );
         // Schon verkleinerte Grafik: 100 % bedeutet ursprüngliche Größe, also ×2.
-        assert_eq!(scale_factors([100.0, 50.0], [50.0, 50.0], true, true), (2.0, 2.0));
+        assert_eq!(
+            scale_factors([100.0, 50.0], [50.0, 50.0], true, true),
+            (2.0, 2.0)
+        );
     }
 
     #[test]

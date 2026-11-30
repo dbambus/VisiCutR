@@ -586,6 +586,13 @@ fn measure_content(source: &str) -> Option<[f32; 4]> {
     .filter(|f| f.iter().all(|v| v.is_finite()))
 }
 
+/// Original size of the drawing in mm (before any scaling of the part).
+pub fn natural_size_mm(source: &str) -> Option<[f32; 2]> {
+    let tree = usvg::Tree::from_str(source, &options()).ok()?;
+    let (w, h) = document_size_mm(source, tree.size());
+    (w > 0.0 && h > 0.0).then_some([w, h])
+}
+
 pub fn render(source: &str) -> Result<Preview, SvgError> {
     if source.len() > 20 * 1024 * 1024 {
         return Err(SvgError::TooLarge);
@@ -612,6 +619,14 @@ pub fn render(source: &str) -> Result<Preview, SvgError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn natural_size_is_the_documents_own_size_in_mm() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="20mm" viewBox="0 0 50 20"><rect width="50" height="20"/></svg>"#;
+        let [w, h] = super::natural_size_mm(svg).unwrap();
+        assert!((w - 50.0).abs() < 0.01 && (h - 20.0).abs() < 0.01);
+        assert!(super::natural_size_mm("kein svg").is_none());
+    }
+
     #[test]
     fn nesting_counts_elements_but_not_markup_in_quotes_comments_or_cdata() {
         use super::nesting_depth;

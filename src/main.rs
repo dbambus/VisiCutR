@@ -822,6 +822,9 @@ struct InspectorInputs {
     /// Bezugspunkt für X/Y und Größenänderungen (0, ½ oder 1 je Achse).
     reference: [f32; 2],
     rotate_deg: f32,
+    /// Ursprüngliche Größe der Grafik in mm für die Anzeige des absoluten
+    /// Maßstabs, mit dem Hash der Grafik, für die sie gilt.
+    natural: Option<(u64, [f32; 2])>,
 }
 
 /// Datei des Projekts, Zwischenstand und ob es seit dem Sichern geändert wurde.
@@ -944,6 +947,7 @@ impl VisiCutR {
                 proportional: true,
                 reference: [0.0, 0.0],
                 rotate_deg: 0.0,
+                natural: None,
             },
             allow_close: false,
             canvas: CanvasView {
@@ -3695,8 +3699,25 @@ impl VisiCutR {
     fn scale_panel(&mut self, ui: &mut egui::Ui) {
         let mut proportional = self.inspector.proportional;
         let reference = self.inspector.reference;
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.project.svg.hash(&mut hasher);
+            hasher.finish()
+        };
+        let natural = match self.inspector.natural {
+            Some((cached, size)) if cached == key => size,
+            _ => {
+                let size = svg::natural_size_mm(&self.project.svg)
+                    .unwrap_or([self.project.width_mm, self.project.height_mm]);
+                self.inspector.natural = Some((key, size));
+                size
+            }
+        };
         let p = &mut self.project;
-        let (mut sx, mut sy) = (100.0_f32, 100.0_f32);
+        // Absoluter Maßstab gegenüber der ursprünglichen Größe der Grafik.
+        let current = absolute_scale_percent([p.width_mm, p.height_mm], natural);
+        let (mut sx, mut sy) = (current[0], current[1]);
         let (mut w, mut h) = (p.width_mm, p.height_mm);
         let (mut new_scale, mut new_size) = (None, None);
         let field_w = 80.0;
@@ -3741,12 +3762,14 @@ impl VisiCutR {
                     ui.label("%");
                     ui.end_row();
                     if changed_x || changed_y {
-                        let (fx, fy) = match (proportional, changed_x) {
-                            (true, true) => (sx, sx),
-                            (true, false) => (sy, sy),
-                            (false, _) => (sx, sy),
-                        };
-                        new_scale = Some((fx / 100.0, fy / 100.0));
+                        // Eingetippt wird der absolute Maßstab; angewendet
+                        // wird der Faktor gegenüber dem jetzigen.
+                        new_scale = Some(scale_factors(
+                            [sx, sy],
+                            current,
+                            proportional,
+                            changed_x,
+                        ));
                     }
 
                     ui.label(tr("Größe"));
@@ -5649,6 +5672,31 @@ const AXIS_Y: Color32 = Color32::from_rgb(40, 160, 70);
 const SIZE_W: Color32 = Color32::from_rgb(30, 110, 210);
 const SIZE_H: Color32 = Color32::from_rgb(140, 70, 190);
 
+/// Maßstab der Grafik in % gegenüber ihrer ursprünglichen Größe, je Achse.
+fn absolute_scale_percent(size: [f32; 2], natural: [f32; 2]) -> [f32; 2] {
+    [
+        size[0] / natural[0].max(f32::EPSILON) * 100.0,
+        size[1] / natural[1].max(f32::EPSILON) * 100.0,
+    ]
+}
+
+/// Faktor gegenüber der jetzigen Größe, wenn in einem der Felder der
+/// absolute Maßstab `typed` eingegeben wurde (`current` ist der gezeigte).
+/// Bei gleichmäßigem Skalieren gilt der Faktor des geänderten Feldes für beide.
+fn scale_factors(
+    typed: [f32; 2],
+    current: [f32; 2],
+    proportional: bool,
+    changed_x: bool,
+) -> (f32, f32) {
+    let (fx, fy) = (typed[0] / current[0], typed[1] / current[1]);
+    match (proportional, changed_x) {
+        (true, true) => (fx, fx),
+        (true, false) => (fy, fy),
+        (false, _) => (fx, fy),
+    }
+}
+
 /// Neue Größe des aktiven Teils; der Bezugspunkt `reference` (Anteile von
 /// Breite und Höhe) bleibt stehen.
 fn resize_about(p: &mut Project, reference: [f32; 2], width: f32, height: f32) {
@@ -6216,6 +6264,40 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use visicut_core::project::Part;
+
+    #[test]
+    fn scale_shows_the_absolute_percentage_of_the_original_size() {
+        let natural = [50.0, 20.0];
+        assert_eq!(absolute_scale_percent([50.0, 20.0], natural), [100.0, 100.0]);
+        assert_eq!(absolute_scale_percent([100.0, 40.0], natural), [200.0, 200.0]);
+        assert_eq!(absolute_scale_percent([25.0, 40.0], natural), [50.0, 200.0]);
+    }
+
+    #[test]
+    fn typing_200_percent_grows_the_part_and_shows_200_afterwards() {
+        let natural = [50.0, 20.0];
+        let mut size = [50.0, 20.0];
+        let current = absolute_scale_percent(size, natural);
+        let (fx, fy) = scale_factors([200.0, current[1]], current, true, true);
+        assert_eq!((fx, fy), (2.0, 2.0));
+        size = [size[0] * fx, size[1] * fy];
+        assert_eq!(size, [100.0, 40.0]);
+        assert_eq!(absolute_scale_percent(size, natural), [200.0, 200.0]);
+        // Danach 100 eingeben: zurück auf die Originalgröße, nicht auf die Hälfte.
+        let current = absolute_scale_percent(size, natural);
+        let (fx, fy) = scale_factors([100.0, current[1]], current, true, true);
+        assert_eq!(([size[0] * fx, size[1] * fy]), natural);
+    }
+
+    #[test]
+    fn scale_factors_are_relative_to_the_shown_percentage() {
+        // Gleichmäßig: das Feld Y bestimmt den Faktor, wenn es geändert wurde.
+        assert_eq!(scale_factors([150.0, 50.0], [150.0, 100.0], true, false), (0.5, 0.5));
+        // Frei: jede Achse für sich.
+        assert_eq!(scale_factors([200.0, 50.0], [100.0, 100.0], false, true), (2.0, 0.5));
+        // Schon verkleinerte Grafik: 100 % bedeutet ursprüngliche Größe, also ×2.
+        assert_eq!(scale_factors([100.0, 50.0], [50.0, 50.0], true, true), (2.0, 2.0));
+    }
 
     #[test]
     fn history_undoes_redoes_and_drops_redo_after_a_new_step() {

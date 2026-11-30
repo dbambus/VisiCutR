@@ -3722,6 +3722,10 @@ impl VisiCutR {
                     fn percent(value: &mut f32) -> egui::DragValue<'_> {
                         egui::DragValue::new(value)
                             .speed(0.0)
+                            // Erst beim Bestätigen anwenden: sonst skaliert jede
+                            // getippte Ziffer („2“, „20“, „200“) einzeln und
+                            // kumulativ.
+                            .update_while_editing(false)
                             .range(0.1..=10000.0)
                             .fixed_decimals(2)
                     }

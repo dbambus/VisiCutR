@@ -3,6 +3,36 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
+## 1.0.4 – 01.12.2026
+
+Motive größer als der Bauraum, Kamera v3 und Korrekturen aus dem
+Testbetrieb.
+
+- **Motiv größer als der Bauraum:** Ragt die Zeichnung über das Bett
+  hinaus, fragen Senden, Export und Vorschau nach: „Akzeptieren und
+  abschneiden“ lasert nur den Teil auf dem Bett (Vektorpfade werden am
+  Bettrand gekappt, Gravuren beschnitten), „Auf Bauraum skalieren“
+  verkleinert alle Teile gemeinsam, „Ablehnen“ bricht ab. Der Überstand
+  bleibt auf der Arbeitsfläche sichtbar und ist rot schraffiert; die
+  Lineale reichen bis zum Rand des Motivs.
+- **Kamera:** Objektivprofil „Raspberry Pi Camera v3“ statt v2. Die
+  Kalibrierung merkt sich die Bildgröße; Bilder anderer Größe werden mit
+  einem Hinweis zum Neukalibrieren abgelehnt. Erkannte Passmarken sagen
+  die Lage der Kreuze voraus, die Passmarkenerkennung findet auch Ringe
+  im Schatten.
+- **Skalieren:** Das Prozentfeld zeigt den Maßstab zur Originalgröße und
+  wirkt erst nach Enter; vorher wurde jede getippte Ziffer sofort
+  angewendet.
+- **Bedienung:** Materialliste filtert getippten Text; offene Listen und
+  Menüs bekommen die Tasten statt des Motivs, die Rücktaste löscht nur
+  noch auf dem Mac; Start immer mit leerem Auftrag (der ungesicherte
+  Stand bleibt unter „Zuletzt geöffnet“); die Vorschau zeigt zuerst das
+  fertige Teil.
+- **Lineale** bleiben beim Zoomen und Scrollen am Rand des Ausschnitts;
+  die Nullmarke an der Ecke ist nicht mehr halb abgeschnitten.
+- **Dialoge** sehen einheitlich aus und liegen nie übereinander
+  (Richtlinie: docs/UI-Hinweise.md).
+
 ## 1.0.3 – 24.11.2026
 
 Sicherheits- und Stabilitätsrelease nach dem Audit von 1.0.2 und seiner

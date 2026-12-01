@@ -4990,9 +4990,16 @@ impl VisiCutR {
         for x in workspace::ruler_range(-over_left, self.project.bed_width_mm + over_right, step) {
             let px = bed.left() + x * scale;
             top_painter.line_segment([Pos2::new(px, top - 6.0), Pos2::new(px, top)], tick);
+            // Die Marke genau an der Ecke rechts davon beschriften, sonst
+            // schneidet die Ecke die Zahl zur Hälfte ab.
+            let (anchor, align) = if (px - left).abs() < 1.0 {
+                (Pos2::new(px + 2.0, top - 7.0), egui::Align2::LEFT_BOTTOM)
+            } else {
+                (Pos2::new(px, top - 7.0), egui::Align2::CENTER_BOTTOM)
+            };
             top_painter.text(
-                Pos2::new(px, top - 7.0),
-                egui::Align2::CENTER_BOTTOM,
+                anchor,
+                align,
                 workspace::ruler_label(x, step),
                 font.clone(),
                 color,
@@ -5015,9 +5022,15 @@ impl VisiCutR {
         for y in workspace::ruler_range(low, high, step) {
             let py = self.ruler_y(view, y);
             left_painter.line_segment([Pos2::new(left - 6.0, py), Pos2::new(left, py)], tick);
+            // Ebenso die Marke an der Ecke unterhalb davon beschriften.
+            let (anchor, align) = if (py - top).abs() < 1.0 {
+                (Pos2::new(left - 8.0, py + 1.0), egui::Align2::RIGHT_TOP)
+            } else {
+                (Pos2::new(left - 8.0, py), egui::Align2::RIGHT_CENTER)
+            };
             left_painter.text(
-                Pos2::new(left - 8.0, py),
-                egui::Align2::RIGHT_CENTER,
+                anchor,
+                align,
                 workspace::ruler_label(y, step),
                 font.clone(),
                 color,

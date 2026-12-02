@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -55,6 +56,11 @@ def main():
         for source in [project / "README.md", project / "COPYING",
                        project / "COPYING.LESSER"]:
             shutil.copy2(source, stage / source.name)
+        # Lizenzen aller gelinkten Crates.
+        subprocess.run([
+            sys.executable, str(project / "scripts/third-party-licenses.py"),
+            target, str(stage / "THIRD-PARTY-LICENSES.txt"),
+        ], check=True)
         # Die Anleitung (Wiki-Seiten ohne die Prüfberichte).
         (stage / "docs").mkdir()
         for page in sorted((project / "docs").glob("*.md")):
@@ -62,7 +68,7 @@ def main():
         # Screenshots of the README.
         shutil.copytree(project / "docs/images", stage / "docs/images")
         # Inkscape-Erweiterung zum Installieren von Hand; VisiCutR installiert
-        # sie auch selbst (Einstellungen > Allgemein).
+        # sie auch selbst (Einstellungen > Software-Add-ins).
         shutil.copytree(project / "resources/inkscape", stage / "inkscape-extension",
                         ignore=shutil.ignore_patterns("__pycache__"))
         if "windows" in target:

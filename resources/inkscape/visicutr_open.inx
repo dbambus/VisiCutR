@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Teil von VisiCutR; wird von VisiCutR (Einstellungen → Allgemein) installiert. -->
+<!-- Teil von VisiCutR; wird von VisiCutR (Einstellungen → Software-Add-ins) installiert. -->
 <inkscape-extension xmlns="http://www.inkscape.org/namespace/inkscape/extension">
   <name>Open in VisiCutR</name>
   <id>io.github.dbambus.visicutr.open</id>

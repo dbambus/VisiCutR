@@ -199,6 +199,15 @@ Wiederholung nach Fehlern.
   abgeschnitten, und die Zeilenverschiebung erfolgt in ganzen Pixeln, damit
   Leistungswerte nicht zwischen Pixeln verschoben werden. Am Gerät nicht
   validiert.
+- Motiv größer als der Bauraum (eigene Erweiterung, nicht im Java-Treiber):
+  Ragt die Zeichnung über das Bett hinaus, fragen Senden, Export und
+  Vorschau nach. Nach „Akzeptieren und abschneiden“ werden Vektorpfade am
+  Bettrand gekappt und Gravuren auf das Bett beschnitten, abzüglich des
+  Rands, den der Laserkopf für den Zeilenversatz braucht; jede gesendete
+  Position bleibt auf dem Bett. Die Zustimmung gilt je Teil und wird nicht
+  gesichert. „Auf Bauraum skalieren“ verkleinert alle Teile gemeinsam und
+  lässt diesen Rand frei. Liegt eine Gravur ohne Zustimmung zu nah am linken
+  oder rechten Rand, bietet die App an, sie 1 mm nach innen zu versetzen.
 - Drehachse wie im Java-Treiber: Job-Modus `ESC M 0x10`, temporärer
   Referenzpunkt Mitte (`ESC a 0x15`), Materialradius in 0,01 mm
   (`ESC R`), Y als Drehwinkel mit 6400 Schritten je Umdrehung, ungespiegelt.
@@ -323,8 +332,9 @@ Markieren oder Gravieren, auch mehrere derselben Art), mit nullbasierten
 SVG-Objektindizes oder Farbregeln und eigenen Parametersätzen.
 Ein fehlendes oder leeres `steps` behält die bisherige Ganzmotiv-Bearbeitung bei.
 Leere Objektauswahlen innerhalb expliziter Schritte werden übersprungen;
-bei vollständig leerem Auftrag, doppelten oder ungültigen Objektindizes wird
-kein Job erzeugt. Jeder Import ersetzt vorhandene Zuordnungen; eine PLF-Datei
+bei vollständig leerem Auftrag oder ungültigen Objektindizes wird kein Job
+erzeugt. Wie in VisiCut darf ein Objekt in mehreren Schritten vorkommen und
+wird dann von jedem bearbeitet. Jeder Import ersetzt vorhandene Zuordnungen; eine PLF-Datei
 bringt ihre eigenen mit.
 
 PLF-Zuordnungen werden je Teil nach VisiCuts Regeln übersetzt: Filter werden

@@ -44,7 +44,9 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
 - **Kamera-Einstellungen** (Einstellungen → Lasercutter → Kamera, aufgebaut
   wie VisiCuts Dialog): **Suchen** neben der Kamera-URL findet VisiCam-Kameras
   im lokalen Netz (UDP-Rundsendung „VisiCamDiscover“ an Port 8888, drei
-  Sekunden); eine wird direkt übernommen, mehrere stehen zur Wahl. Benutzer und
+  Sekunden); gefundene Kameras stehen zur Wahl und werden erst per Klick
+  übernommen, die Anmeldung nur, wenn die neue Adresse auf denselben Rechner
+  zeigt. Kamera-Adressen sind nur über http(s) erlaubt. Benutzer und
   Passwort gehen als HTTP-Basic-Anmeldung mit, nur wenn beides gesetzt ist.
   Das Passwort liegt in der Geräteliste (`devices.json`), die unter macOS und
   Linux nur der eigene Benutzer lesen darf (Rechte 0600), unter Windows im
@@ -90,10 +92,15 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   `visicutr-cameraserver -- gphoto2 --capture-image-and-download --stdout` oder
   `visicutr-cameraserver --output snap.jpg -- imagesnap -q snap.jpg`
   (`--port`, `--rotate 90`). Er liegt in `VisiCutR.app/Contents/MacOS`
-  bzw. neben der Windows-/Linux-Programmdatei. Er lauscht im ganzen Netz;
-  mit `--user NAME` und einem Kennwort (`--password` oder die
-  Umgebungsvariable `VISICUTR_CAMERA_PASSWORD`) verlangt er eine Anmeldung,
-  die VisiCutR mit Kamera-Benutzer und -Kennwort des Geräts sendet. Jede
+  bzw. neben der Windows-/Linux-Programmdatei. Ohne Anmeldung lauscht er nur
+  auf diesem Rechner (127.0.0.1); `--bind ADRESSE` wählt eine andere
+  Adresse, `--bind 0.0.0.0` öffnet ihn ohne Anmeldung fürs ganze Netz. Mit
+  `--user NAME` und einem Kennwort verlangt er eine Anmeldung und lauscht im
+  ganzen Netz; VisiCutR sendet dafür Kamera-Benutzer und -Kennwort des
+  Geräts. Das Kennwort steht am besten in einer Datei (`--password-file
+  DATEI`) oder in der Umgebungsvariable `VISICUTR_CAMERA_PASSWORD`;
+  `--password` zeigt es in der Prozessliste. Die Anmeldung geht unverschlüsselt
+  über HTTP, also nur im Labornetz verwenden. Jede
   Verbindung hat Fristen (Anfrage 10 s, Antwort 30 s), der Aufnahmebefehl
   wird nach 30 s beendet, Fehlerdetails stehen nur in der Konsole des
   Servers.

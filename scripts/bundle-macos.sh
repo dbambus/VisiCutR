@@ -34,6 +34,9 @@ cp resources/icon/VisiCutR.icns "$app/Contents/Resources/VisiCutR.icns"
 cp COPYING "$app/Contents/Resources/COPYING"
 cp COPYING.LESSER "$app/Contents/Resources/COPYING.LESSER"
 cp README.md "$app/Contents/Resources/README.md"
+# Lizenzen aller gelinkten Crates.
+python3 scripts/third-party-licenses.py "$(rustc -vV | sed -n 's/^host: //p')" \
+  "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 # Die Anleitung (Wiki-Seiten ohne die Prüfberichte).
 mkdir -p "$app/Contents/Resources/docs"
 cp docs/*.md "$app/Contents/Resources/docs/"

@@ -95,6 +95,17 @@ Testbetrieb.
   - Ein Anfasser ändert nach dem Wechsel des Teils nicht das neue; ein
     begonnenes Umbenennen endet beim Öffnen eines anderen Projekts; eine
     gehaltene Pfeiltaste ergibt einen Widerrufen-Schritt.
+  - Abhängigkeiten werden auch auf Lizenzen und Herkunft geprüft, dazu
+    wöchentlich; jedes Paket enthält `THIRD-PARTY-LICENSES.txt` mit den
+    Lizenzen aller gelinkten Crates.
+  - Release-Ablauf: Ein Entwurf eines abgebrochenen Laufs wird beim
+    nächsten Lauf fertig veröffentlicht; Dateien eines veröffentlichten
+    Releases werden nicht mehr überschrieben. Zeilenenden im Repository
+    einheitlich LF (`.gitattributes`).
+  - Dokumentation: Kamerasuche, Kameraserver (`--bind`,
+    `--password-file`), „Motiv größer als der Bauraum“ und
+    Objektzuordnung beschreiben das tatsächliche Verhalten. Mindestversion
+    von Rust ist 1.90, die Version, mit der gebaut und getestet wird.
 
 ## 1.0.3 – 24.11.2026
 

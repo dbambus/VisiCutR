@@ -1,15 +1,46 @@
-# cargo deny check advisories (CI-Job „Advisories“): Schwachstellen in den
-# Abhängigkeiten aus Cargo.lock lassen den Build scheitern.
+# cargo deny check (CI-Job „Abhängigkeiten“, auch wöchentlich): Schwachstellen,
+# Lizenzen und Herkunft der Abhängigkeiten aus Cargo.lock.
 [graph]
 all-features = true
 
 [advisories]
-# Meldungen „nicht mehr gepflegt“ (paste, rustybuzz, ttf-parser, zbus_names,
-# zvariant …) kommen über resvg, egui und rfd und sind zu beobachten, aber
-# kein Grund für einen roten Build.
-unmaintained = "none"
+# „Nicht mehr gepflegt“ lässt den Build bei direkt eingebundenen Crates
+# scheitern; dieselbe Meldung für Crates, die über resvg, egui oder rfd
+# kommen (paste, rustybuzz, zbus_names, zvariant …), wird nur beobachtet.
+unmaintained = "workspace"
 # Zurückgezogene Versionen werden gemeldet, ohne den Build zu stoppen.
 yanked = "warn"
 # Ausnahmen mit Begründung, z. B.:
 # ignore = [{ id = "RUSTSEC-0000-0000", reason = "trifft VisiCutR nicht, weil …" }]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser kommt über resvg (fontdb, rustybuzz) und egui (ab_glyph) ohnehin mit; VisiCutR prüft damit nur, ob eine Schrift fürs Text-Werkzeug Buchstaben zeichnet. Entfällt mit dem Wechsel von resvg und egui." },
+]
+
+[licenses]
+# Lizenzen, unter denen eine Abhängigkeit in VisiCutR (LGPL-3.0-or-later)
+# gelinkt und mit den Paketen verteilt werden darf. Die Texte stehen in
+# THIRD-PARTY-LICENSES.txt jedes Pakets (scripts/package-ci.py).
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "LGPL-3.0-or-later",
+    "MIT",
+    # Schriften in egui (epaint_default_fonts).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[sources]
+# Nur crates.io; keine Git-Abhängigkeiten oder fremden Registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

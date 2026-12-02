@@ -35,8 +35,7 @@ mit Referenzen aus dem originalen Java-VisiCut; neu erzeugt werden sie mit
 `scripts/java-parity/generate.sh` aus dem Java-Stand des Tags `java-reference`
 (siehe [Java-Vergleich](Java-Vergleich.md)).
 
-Die Materialdaten sind in `resources/materials.json` eingebettet, die
-Profile der anderen FAU-Lasercutter in `resources/profiles/`.
+Die Materialdaten sind in `resources/materials.json` eingebettet.
 Originaldateien liegen unter `reference/fau-settings`.
 Der Import lässt sich mit `scripts/import-fau-materials.py` aus einem
 lokalen Checkout der FAU-Einstellungen wiederholen. 0 mm bedeutet in

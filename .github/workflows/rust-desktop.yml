@@ -148,20 +148,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test Rust core and portable application
-        env:
-          LTO: ${{ steps.lto.outputs.lto }}
         run: |
-          # Ohne LTO laufen die Tests im Release-Profil: der folgende
-          # Release-Build verwendet dieselben kompilierten Abhängigkeiten,
-          # ein eigener Debug-Build entfällt. Mit LTO (Veröffentlichung)
-          # wie bisher im Debug-Profil, sonst würde jedes Testprogramm mit
-          # LTO gelinkt.
-          if [[ "$LTO" == true ]]; then
-            # Die Paritätsvarianten laufen sonst nur im Release-Profil.
-            VISICUTR_PARITY_VARIANTS=1 cargo test --locked --all-targets
-          else
-            cargo test --locked --release --all-targets
-          fi
+          # Die Tests laufen immer im Release-Profil, ohne LTO: Im
+          # Debug-Profil brauchten die Paritätsvarianten auf Linux über
+          # 40 Minuten (Release 1.0.4). Ohne LTO verwendet der folgende
+          # Release-Build dieselben kompilierten Abhängigkeiten; mit LTO
+          # (Veröffentlichung) baut er das Programm danach neu.
+          CARGO_PROFILE_RELEASE_LTO=false cargo test --locked --release --all-targets
 
       - name: Build portable desktop application
         run: cargo build --locked --release --bins

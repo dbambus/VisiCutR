@@ -1,0 +1,13 @@
+# Zeilenenden im Repository immer LF; Git wandelt sie beim Auschecken
+# nicht um, damit Testeingaben und Skripte auf allen Systemen gleich sind.
+# Ausnahmen (CRLF) stehen in eigenen .gitattributes, etwa resources/coreldraw.
+* text=auto eol=lf
+
+# Binärdateien nie anfassen.
+*.png binary
+*.jpg binary
+*.icns binary
+*.ico binary
+*.pdf binary
+*.ttf binary
+*.otf binary

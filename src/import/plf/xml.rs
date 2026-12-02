@@ -139,10 +139,15 @@ pub fn strip_doctype(source: &str) -> String {
     let Some(start) = crate::svg::doctype_start(source) else {
         return source.to_string();
     };
-    let mut end = None;
+    // With an internal subset its end comes from the same strict reader as
+    // the SVG pre-check (`check_nesting`), so both agree where it ends.
+    let mut end = crate::svg::doctype_end(source);
     let mut depth = 0;
     let mut quote = None;
     for (offset, c) in source[start..].char_indices() {
+        if end.is_some() {
+            break;
+        }
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}

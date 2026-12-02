@@ -430,8 +430,8 @@ fn check_frozen(
 /// digits, `-`, `_` and `.` become `_`), its references
 /// `expected@key-value.ltt`/`.error` and its own `deviation@key-value`.
 /// Variants run in release builds (`cargo test --release`) and in debug
-/// builds with `VISICUTR_PARITY_VARIANTS=1` (CI sets it when it tests the
-/// debug build): unoptimised, the 570 of them add three minutes.
+/// builds with `VISICUTR_PARITY_VARIANTS=1`: unoptimised, the 570 of them
+/// add minutes (CI always tests the release build).
 fn variants(case: &HashMap<String, String>) -> Vec<(String, HashMap<String, String>)> {
     let mut all = vec![(String::new(), case.clone())];
     let with_variants =

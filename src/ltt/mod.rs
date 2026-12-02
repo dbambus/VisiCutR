@@ -509,8 +509,15 @@ fn job_frame(project: &Project) -> Result<Frame, LttError> {
         width: frame_width,
         height: frame_height,
     };
+    // The drawing counts, not the page: it may reach past the page frame
+    // (audit 1.0.3, M5). What lies off the bed is refused or cut off.
+    let content_height = project
+        .content_extent()
+        .map(|[_, top, _, bottom]| bottom.min(project.bed_height_mm) - top.max(0.0))
+        .unwrap_or(0.0);
     if project.rotary_axis
-        && frame.height > std::f32::consts::PI * project.rotary_diameter_mm + 0.001
+        && frame.height.max(content_height)
+            > std::f32::consts::PI * project.rotary_diameter_mm + 0.001
     {
         return Err(LttError::TallerThanCircumference {
             diameter_mm: project.rotary_diameter_mm,
@@ -534,7 +541,7 @@ fn max_overscan<'a>(parts: impl IntoIterator<Item = &'a Part>) -> f32 {
 /// Hints for the whole order: rotary clearance, experimental settings.
 fn job_warnings(project: &Project, parts: &[Part], frame: Frame) -> Vec<String> {
     let mut warnings = Vec::new();
-    if project.clip_to_bed && project.bed_overflow().iter().any(|v| *v > 0.0) {
+    if project.cuts_off() {
         warnings.push(
             tr("Das Motiv ist größer als der Bauraum: Nur der Teil auf dem Bett wird gelasert, der Rest wird abgeschnitten.")
                 .into(),
@@ -652,6 +659,16 @@ fn write_job(
     let Some(bounds) = bounds else {
         return Ok(None);
     };
+    // Last check on what the commands actually cover: more than one turn
+    // would burn over what is already done.
+    if project.rotary_axis
+        && bounds.max[1] - bounds.min[1]
+            > std::f64::consts::PI * f64::from(project.rotary_diameter_mm) + 0.001
+    {
+        return Err(LttError::TallerThanCircumference {
+            diameter_mm: project.rotary_diameter_mm,
+        });
+    }
     let body = std::mem::take(&mut job.body);
     let mut out = header(project, overscan, &name, bounds, pitch);
     out.extend(body);
@@ -1141,6 +1158,187 @@ fn append_vector_part(
     })
 }
 
+/// Extra pixels at the right edge: a line is sent in whole bytes, so its
+/// last byte may reach up to 7 pixels past the last dark one.
+const RASTER_BYTE_SPARE: f64 = 8.0;
+
+/// Pixels an engraving keeps free at the left and right bed edge: the
+/// line shift of its largest set, as the encoder checks it (`raster_code`).
+fn raster_spare_px(
+    machine: &MachineSettings,
+    sets: &[ParameterSet],
+    shift_px: i32,
+    dpi: f64,
+) -> f64 {
+    sets.iter()
+        .map(|set| {
+            let offset = engrave_shift_pixels(machine, set.speed_percent, dpi);
+            let shift = engrave_shift_px_at(machine, set.speed_percent, shift_px, dpi);
+            (offset.abs().ceil() as i32).max(shift.abs())
+        })
+        .max()
+        .unwrap_or(0) as f64
+}
+
+/// Room `[left, right]` (mm) the engravings of one part (see
+/// `Project::part_view`) keep free at the bed edges, or `None` without
+/// engraving. The head shifts every engrave line by a speed-dependent
+/// offset, so an engraving cannot start right at the edge.
+pub fn part_engrave_margin_mm(view: &Project) -> Option<[f32; 2]> {
+    let steps: Vec<(RasterSettings, Vec<ParameterSet>, i32)> = if view.steps.is_empty() {
+        vec![(
+            view.raster,
+            vec![ParameterSet {
+                power_percent: view.power_percent,
+                speed_percent: view.speed_percent,
+                passes: view.passes,
+            }],
+            0,
+        )]
+        .into_iter()
+        .filter(|_| view.operation.is_raster())
+        .collect()
+    } else {
+        view.steps
+            .iter()
+            .filter(|step| step.operation.is_raster())
+            .map(|step| (step.raster, step.parameters(), step.engrave_shift_px))
+            .collect()
+    };
+    steps
+        .iter()
+        .map(|(raster, sets, shift_px)| {
+            let dpi = MACHINE_DPI / raster.pitch() as f64;
+            let spare = raster_spare_px(&view.machine, sets, *shift_px, dpi);
+            let mm = |px: f64| (px * 25.4 / dpi) as f32;
+            // Right: plus the pixel the bed width is rounded down by.
+            [mm(spare), mm(spare + RASTER_BYTE_SPARE + 1.0)]
+        })
+        .reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
+}
+
+/// [`part_engrave_margin_mm`] for all parts together, the larger of left
+/// and right (0 without engraving).
+pub fn engrave_margin_mm(project: &Project) -> f32 {
+    project
+        .all_parts()
+        .iter()
+        .filter_map(|part| part_engrave_margin_mm(&project.part_view(part)))
+        .flatten()
+        .fold(0.0, f32::max)
+}
+
+/// Distance from the bed edge an engraving that is too close is moved to.
+pub const EDGE_DISTANCE_MM: f32 = 1.0;
+
+/// An engraving on the bed that lies too close to its left or right edge
+/// for the line shift (the job would fail with `TooCloseToEdge`).
+pub struct EdgeEngraving {
+    /// Position of the part in list order.
+    pub index: usize,
+    pub name: String,
+    /// Horizontal move (mm) to [`EDGE_DISTANCE_MM`] from the edge, or
+    /// `None` when the engraving is too wide for that.
+    pub shift_mm: Option<f32>,
+}
+
+/// Engravings of parts without accepted cutting off that lie on the bed
+/// but within the room the line shift needs at the left or right edge.
+/// Uses the part's whole drawing (see [`trimmed_engravings`]).
+pub fn engravings_at_edge(project: &Project) -> Vec<EdgeEngraving> {
+    let width = project.bed_width_mm;
+    project
+        .all_parts()
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| !part.clip_to_bed)
+        .filter_map(|(index, part)| {
+            let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
+            let [left, _, right, _] = crate::project::content_on_bed(
+                &part.svg,
+                part.x_mm,
+                part.y_mm,
+                part.width_mm,
+                part.height_mm,
+            );
+            // Past the bed: the question about cutting off comes first.
+            let on_bed = left >= -0.001 && right <= width + 0.001;
+            let at_left = left < margin_left;
+            let at_right = right > width - margin_right;
+            if !on_bed || !(at_left || at_right) {
+                return None;
+            }
+            let room = width - 2.0 * EDGE_DISTANCE_MM;
+            let shift_mm = (right - left <= room).then_some(if at_left {
+                EDGE_DISTANCE_MM - left
+            } else {
+                width - EDGE_DISTANCE_MM - right
+            });
+            Some(EdgeEngraving {
+                index,
+                name: part.name.clone(),
+                shift_mm,
+            })
+        })
+        .collect()
+}
+
+/// An engraving that is cut off because its part may be cut off at the
+/// bed edge: it reaches past the bed or into the room at the left and
+/// right edge that the line shift needs.
+pub struct TrimmedEngraving {
+    pub name: String,
+    /// Areas on the bed where the engraving is left out, `[left, top,
+    /// right, bottom]` in mm (the parts past the bed are not included).
+    pub margins: Vec<[f32; 4]>,
+}
+
+/// The engravings of parts with accepted cutting off that lose some of
+/// their drawing. Uses the part's whole drawing, so a part with an
+/// engraving and a cut also counts when only the cut reaches that far.
+pub fn trimmed_engravings(project: &Project) -> Vec<TrimmedEngraving> {
+    let (width, height) = (project.bed_width_mm, project.bed_height_mm);
+    project
+        .all_parts()
+        .iter()
+        .filter(|part| part.clip_to_bed)
+        .filter_map(|part| {
+            let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
+            let [left, top, right, bottom] = crate::project::content_on_bed(
+                &part.svg,
+                part.x_mm,
+                part.y_mm,
+                part.width_mm,
+                part.height_mm,
+            );
+            if left >= margin_left
+                && right <= width - margin_right
+                && top >= 0.0
+                && bottom <= height
+            {
+                return None;
+            }
+            let (top, bottom) = (top.max(0.0), bottom.min(height));
+            let margins = [
+                [left.max(0.0), top, right.min(margin_left), bottom],
+                [
+                    left.max(width - margin_right),
+                    top,
+                    right.min(width),
+                    bottom,
+                ],
+            ]
+            .into_iter()
+            .filter(|[l, t, r, b]| r > l && b > t)
+            .collect();
+            Some(TrimmedEngraving {
+                name: part.name.clone(),
+                margins,
+            })
+        })
+        .collect()
+}
+
 /// An engraving or 3D engraving (Java `RasterPart` / `Raster3dPart`).
 fn append_raster_part(
     job: &mut JobOutput,
@@ -1153,20 +1351,14 @@ fn append_raster_part(
     // engrave line shift needs at the left and right edge.
     let clip = project.clip_to_bed.then(|| {
         let dpi = MACHINE_DPI / pitch as f64;
-        let spare = part
-            .sets
-            .iter()
-            .map(|set| {
-                let offset = engrave_shift_pixels(&project.machine, set.speed_percent, dpi);
-                let shift =
-                    engrave_shift_px_at(&project.machine, set.speed_percent, part.shift_px, dpi);
-                (offset.abs().ceil() as i32).max(shift.abs())
-            })
-            .max()
-            .unwrap_or(0) as f64
-            + 8.0;
+        let spare = raster_spare_px(&project.machine, &part.sets, part.shift_px, dpi);
         let px = |mm: f64| (mm * dpi / 25.4).floor();
-        [spare, 0.0, px(BED_WIDTH) - spare, px(BED_HEIGHT) - 1.0]
+        [
+            spare,
+            0.0,
+            px(BED_WIDTH) - spare - RASTER_BYTE_SPARE,
+            px(BED_HEIGHT) - 1.0,
+        ]
     });
     let (pixmap, area) = render_raster(source, part.operation, pitch, clip)?;
     // RasterizableJobPart: start point plus image size, px2mm.
@@ -2137,6 +2329,7 @@ mod tests {
             source_file: None,
             parametric: None,
             text: None,
+            clip_to_bed: false,
         });
         assert_eq!(p.part_count(), 2);
         assert_eq!(p.active_part, 1);
@@ -2863,6 +3056,133 @@ mod tests {
                 "{operation:?}: {max_y}"
             );
         }
+    }
+    #[test]
+    fn scaling_to_the_bed_leaves_room_for_the_engrave_shift() {
+        // 1200 mm wide engraving: scaled to fit, x = 0 would be too close
+        // to the edge for the line shift (TooCloseToEdge).
+        let mut p = Project {
+            operation: Operation::Engrave,
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 1200.0,
+            height_mm: 10.0,
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200mm" height="10mm" viewBox="0 0 1200 10"><rect width="10" height="10" fill="black"/><rect x="1190" width="10" height="10" fill="black"/></svg>"#.into(),
+            ..sample()
+        };
+        let margin = engrave_margin_mm(&p);
+        assert!(margin > 0.0 && margin < 10.0, "{margin}");
+        let mut at_edge = p.clone();
+        at_edge.scale_to_bed(0.0);
+        assert!(matches!(prepare(&at_edge), Err(LttError::TooCloseToEdge)));
+        p.scale_to_bed(margin);
+        assert!(prepare(&p).is_ok(), "{:?}", p.content_extent());
+        assert!(p.x_mm >= margin - 1e-3, "{}", p.x_mm);
+    }
+    #[test]
+    fn rotary_circumference_counts_the_drawing_not_the_page() {
+        // Diameter 20 mm (62.8 mm around), page 50 × 50 mm, the rectangle
+        // inside reaches from y = 0 to 150 mm (audit 1.0.3, M5).
+        let p = Project {
+            operation: Operation::Cut,
+            rotary_axis: true,
+            rotary_diameter_mm: 20.0,
+            x_mm: 100.0,
+            y_mm: 0.0,
+            width_mm: 50.0,
+            height_mm: 50.0,
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect x="10" y="0" width="20" height="150" fill="none" stroke="black"/></svg>"#.into(),
+            ..sample()
+        };
+        assert!(matches!(
+            prepare(&p),
+            Err(LttError::TallerThanCircumference { .. })
+        ));
+        let mut fits = p.clone();
+        fits.svg = fits.svg.replace(r#"height="150""#, r#"height="40""#);
+        assert!(prepare(&fits).is_ok(), "{:?}", prepare(&fits).err());
+    }
+    #[test]
+    fn engravings_at_the_edge_are_moved_inside() {
+        let engraving = |x_mm: f32, width_mm: f32| Project {
+            operation: Operation::Engrave,
+            x_mm,
+            y_mm: 100.0,
+            width_mm,
+            height_mm: 20.0,
+            svg: format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width_mm}mm" height="20mm" viewBox="0 0 {width_mm} 20"><rect width="{width_mm}" height="20" fill="black"/></svg>"#
+            ),
+            ..sample()
+        };
+        // Left edge: refused; right edge: the margin is a little larger
+        // than the encoder needs (whole bytes). Moved 1 mm inside, both work.
+        assert!(matches!(
+            prepare(&engraving(0.0, 50.0)),
+            Err(LttError::TooCloseToEdge)
+        ));
+        for (x_mm, shift) in [(0.0, 1.0), (950.0, -1.0)] {
+            let mut p = engraving(x_mm, 50.0);
+            let edge = engravings_at_edge(&p);
+            assert_eq!(edge.len(), 1, "{x_mm}");
+            let moved = edge[0].shift_mm.unwrap();
+            assert!((moved - shift).abs() < 1e-3, "{x_mm}: {moved}");
+            p.x_mm += moved;
+            assert!(engravings_at_edge(&p).is_empty());
+            assert!(prepare(&p).is_ok(), "{x_mm}: {:?}", prepare(&p).err());
+        }
+        // Inside, cuts, accepted cutting off and overflow are not asked.
+        assert!(engravings_at_edge(&engraving(100.0, 50.0)).is_empty());
+        let mut cut = engraving(0.0, 50.0);
+        cut.operation = Operation::Cut;
+        assert!(engravings_at_edge(&cut).is_empty());
+        let mut clipped = engraving(0.0, 50.0);
+        clipped.clip_to_bed = true;
+        assert!(engravings_at_edge(&clipped).is_empty());
+        assert!(engravings_at_edge(&engraving(-10.0, 50.0)).is_empty());
+        // Too wide for 1 mm on both sides: no move offered.
+        let wide = engravings_at_edge(&engraving(0.0, 1000.0));
+        assert!(wide.len() == 1 && wide[0].shift_mm.is_none());
+    }
+    #[test]
+    fn engravings_cut_off_at_the_edge_are_reported() {
+        let engraving = |x_mm: f32| {
+            Project {
+            operation: Operation::Engrave,
+            part_name: "Platte".into(),
+            x_mm,
+            y_mm: 100.0,
+            width_mm: 50.0,
+            height_mm: 20.0,
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="20mm" viewBox="0 0 50 20"><rect width="50" height="20" fill="black"/></svg>"#.into(),
+            ..sample()
+        }
+        };
+        // Near the edge but on the bed: refused without consent, so no
+        // hint; with consent cut off and reported.
+        let mut p = engraving(0.0);
+        assert!(matches!(prepare(&p), Err(LttError::TooCloseToEdge)));
+        assert!(trimmed_engravings(&p).is_empty());
+        p.clip_to_bed = true;
+        let trimmed = trimmed_engravings(&p);
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].name, "Platte");
+        let [left, top, right, bottom] = trimmed[0].margins[0];
+        assert!(left == 0.0 && right > 0.0 && top == 100.0 && bottom == 120.0);
+        assert!(prepare(&p).is_ok());
+        // Where it fits without consent, consent cuts nothing off (N2 of
+        // the 1.0.3 audit: 0.1 mm from the edge).
+        for x_mm in [0.1, 100.0, 1000.0 - 50.0 - 0.6] {
+            let mut inside = engraving(x_mm);
+            assert!(prepare(&inside).is_ok(), "{x_mm}");
+            inside.clip_to_bed = true;
+            assert!(trimmed_engravings(&inside).is_empty(), "{x_mm}");
+        }
+        // A cut is not an engraving.
+        let mut cut = engraving(0.0);
+        cut.operation = Operation::Cut;
+        cut.clip_to_bed = true;
+        assert!(trimmed_engravings(&cut).is_empty());
     }
     #[test]
     fn engraving_rows_outside_the_bed_in_y_are_refused() {

@@ -196,9 +196,10 @@ pub struct Project {
     /// Position of the active part in the list of all parts.
     #[serde(default)]
     pub active_part: usize,
-    /// The user accepted that drawings reaching past the bed are cut off at
-    /// its edge; only what lies on the bed is processed. Asked again for
-    /// every session, never saved.
+    /// The user accepted that the active part's drawing is cut off at the
+    /// bed edge; only what lies on the bed is processed. Each part has its
+    /// own (see [`Part::clip_to_bed`]); asked again for every new part and
+    /// session, never saved.
     #[serde(skip)]
     pub clip_to_bed: bool,
     /// The other parts, in list order without the active one. Like VisiCut's
@@ -237,6 +238,10 @@ pub struct Part {
     /// Text and settings of an editable text part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::compose::TextSource>,
+    /// The user accepted that this part is cut off at the bed edge (see
+    /// [`Project::accept_clipping`]); never saved.
+    #[serde(skip)]
+    pub clip_to_bed: bool,
 }
 
 /// A parametric SVG template with the current parameter values; the part's
@@ -671,7 +676,7 @@ impl Default for Project {
 
 impl Project {
     pub fn validate(&self) -> Result<(), ProjectError> {
-        self.validate_placement(self.clip_to_bed)
+        self.validate_placement(false)
     }
 
     /// Like [`Self::validate`], but as if cutting off at the bed edge were
@@ -680,21 +685,57 @@ impl Project {
         self.validate_placement(true)
     }
 
-    /// The drawing reaches past the bed and cutting it off there has not
-    /// been accepted yet; with it the project would be valid.
+    /// A drawing reaches past the bed and cutting it off there has not
+    /// been accepted for its part yet; with it the project would be valid.
     pub fn needs_clipping(&self) -> bool {
-        !self.clip_to_bed
-            && matches!(
-                self.validate(),
-                Err(ProjectError::OutsideBed | ProjectError::PartOutsideBed(_))
-            )
-            && self.validate_clipped().is_ok()
+        matches!(
+            self.validate(),
+            Err(ProjectError::OutsideBed | ProjectError::PartOutsideBed(_))
+        ) && self.validate_clipped().is_ok()
     }
 
-    fn validate_placement(&self, clip: bool) -> Result<(), ProjectError> {
+    /// Accepts cutting off at the bed edge for every part that reaches past
+    /// it now. Parts added or imported later are asked again.
+    pub fn accept_clipping(&mut self) {
+        if !self.fits_bed(
+            &self.svg,
+            self.x_mm,
+            self.y_mm,
+            self.width_mm,
+            self.height_mm,
+        ) {
+            self.clip_to_bed = true;
+        }
+        let mut parts = std::mem::take(&mut self.parts);
+        for part in &mut parts {
+            if !self.fits_bed(
+                &part.svg,
+                part.x_mm,
+                part.y_mm,
+                part.width_mm,
+                part.height_mm,
+            ) {
+                part.clip_to_bed = true;
+            }
+        }
+        self.parts = parts;
+    }
+
+    /// The project is valid and a part with accepted cutting off reaches
+    /// past the bed: only what lies on it is processed.
+    pub fn cuts_off(&self) -> bool {
+        self.validate().is_ok()
+            && self.all_parts().iter().any(|p| {
+                p.clip_to_bed && !self.fits_bed(&p.svg, p.x_mm, p.y_mm, p.width_mm, p.height_mm)
+            })
+    }
+
+    /// `clip_all`: as if cutting off were accepted for every part; otherwise
+    /// only for the parts where it was.
+    fn validate_placement(&self, clip_all: bool) -> Result<(), ProjectError> {
         self.validate_document()?;
-        let placed = |svg: &str, x: f32, y: f32, width: f32, height: f32| {
-            if clip {
+        let placed = |svg: &str, x: f32, y: f32, width: f32, height: f32, clip: bool| {
+            if clip_all || clip {
                 self.touches_bed(svg, x, y, width, height)
             } else {
                 self.fits_bed(svg, x, y, width, height)
@@ -706,6 +747,7 @@ impl Project {
             self.y_mm,
             self.width_mm,
             self.height_mm,
+            self.clip_to_bed,
         ) {
             return Err(ProjectError::OutsideBed);
         }
@@ -729,6 +771,7 @@ impl Project {
                 part.y_mm,
                 part.width_mm,
                 part.height_mm,
+                part.clip_to_bed,
             ) {
                 return Err(ProjectError::PartOutsideBed(part.name.clone()));
             }
@@ -791,17 +834,21 @@ impl Project {
     }
 
     /// Shrinks all parts together, keeping their layout and proportions, so
-    /// their drawings fit on the bed, and moves them onto it. Returns the
-    /// factor (1 when nothing had to shrink).
-    pub fn scale_to_bed(&mut self) -> f32 {
+    /// their drawings fit on the bed, and moves them onto it. `margin_x`
+    /// (mm) stays free at the left and right edge: an engraving needs room
+    /// there for its line shift (see `ltt::engrave_margin_mm`). Returns
+    /// the factor (1 when nothing had to shrink).
+    pub fn scale_to_bed(&mut self, margin_x: f32) -> f32 {
         let Some([left, top, right, bottom]) = self.content_extent() else {
             return 1.0;
         };
         let (width, height) = (right - left, bottom - top);
+        let margin_x = margin_x.clamp(0.0, self.bed_width_mm / 4.0);
+        let room = self.bed_width_mm - 2.0 * margin_x;
         // Slightly smaller, so rounding cannot leave a hair outside.
-        let factor = (self.bed_width_mm / width).min(self.bed_height_mm / height);
+        let factor = (room / width).min(self.bed_height_mm / height);
         let factor = if factor >= 1.0 { 1.0 } else { factor * 0.9999 };
-        let new_left = left.clamp(0.0, (self.bed_width_mm - width * factor).max(0.0));
+        let new_left = left.clamp(margin_x, (room + margin_x - width * factor).max(margin_x));
         let new_top = top.clamp(0.0, (self.bed_height_mm - height * factor).max(0.0));
         let fit = |x: &mut f32, y: &mut f32, w: &mut f32, h: &mut f32| {
             *x = new_left + (*x - left) * factor;
@@ -860,6 +907,7 @@ impl Project {
             source_file: self.part_source_file.clone(),
             parametric: self.part_parametric.clone(),
             text: self.part_text.clone(),
+            clip_to_bed: self.clip_to_bed,
         }
     }
 
@@ -880,6 +928,7 @@ impl Project {
         self.part_source_file = part.source_file;
         self.part_parametric = part.parametric;
         self.part_text = part.text;
+        self.clip_to_bed = part.clip_to_bed;
     }
 
     /// All parts in list order (empty without artwork).
@@ -903,6 +952,7 @@ impl Project {
                 source_file: None,
                 parametric: None,
                 text: None,
+                clip_to_bed: false,
                 ..self.active()
             };
             self.set_active(empty);
@@ -917,6 +967,16 @@ impl Project {
         self.active_part = active;
     }
 
+    /// Moves the part at `index` (list order) horizontally by `dx_mm`.
+    pub fn move_part_x(&mut self, index: usize, dx_mm: f32) {
+        let mut all = self.all_parts();
+        if let Some(part) = all.get_mut(index) {
+            part.x_mm += dx_mm;
+            let active = self.active_part;
+            self.set_all_parts(all, active);
+        }
+    }
+
     /// Makes the part at `index` (list order) the active one.
     pub fn select_part(&mut self, index: usize) {
         if index != self.active_part && index < self.part_count() {
@@ -925,8 +985,10 @@ impl Project {
         }
     }
 
-    /// Appends a part and makes it active.
-    pub fn add_part(&mut self, part: Part) {
+    /// Appends a part and makes it active. Cutting it off at the bed edge
+    /// is asked again, also for a copy of a part where it was accepted.
+    pub fn add_part(&mut self, mut part: Part) {
+        part.clip_to_bed = false;
         let mut all = self.all_parts();
         all.push(part);
         let index = all.len() - 1;
@@ -985,7 +1047,7 @@ impl Project {
             part_parametric: None,
             part_text: None,
             active_part: 0,
-            clip_to_bed: self.clip_to_bed,
+            clip_to_bed: part.clip_to_bed,
             parts: Vec::new(),
         };
         view.set_active(part.clone());
@@ -1116,8 +1178,18 @@ impl Project {
             .part_parametric
             .iter_mut()
             .chain(self.parts.iter_mut().filter_map(|p| p.parametric.as_mut()));
+        // Only the project's own folder (or one below it) is trusted: any
+        // other folder from the file, also a local one like `C:\Users`, would
+        // count as "the folder of the drawing" and its images would be
+        // embedded without a warning.
         for parametric in parametric {
-            if !crate::svg_import::is_drawing_folder(std::path::Path::new(&parametric.base_dir)) {
+            let dir = std::path::Path::new(&parametric.base_dir);
+            let inside = crate::svg_import::is_drawing_folder(dir)
+                && dir.starts_with(folder)
+                && !dir
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir));
+            if !inside {
                 parametric.base_dir = folder.display().to_string();
             }
         }
@@ -1229,11 +1301,47 @@ mod tests {
         clipped.y_mm = 600.0;
         assert!(clipped.validate().is_err());
         // Scaled: 600 × 600 mm on the bed.
-        let factor = p.scale_to_bed();
+        let factor = p.scale_to_bed(0.0);
         assert!((factor - 0.75).abs() < 1e-3, "{factor}");
         assert!(p.validate().is_ok(), "{:?}", p.content_extent());
         assert!((p.height_mm - 600.0).abs() < 0.1);
         assert!(!p.needs_clipping());
+    }
+    #[test]
+    fn consent_to_cut_off_belongs_to_the_part() {
+        let big = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800mm" height="800mm" viewBox="0 0 800 800"><rect width="800" height="800" fill="none" stroke="black"/></svg>"#;
+        let mut p = Project {
+            svg: big.into(),
+            part_name: "A".into(),
+            width_mm: 800.0,
+            height_mm: 800.0,
+            ..Default::default()
+        };
+        p.accept_clipping();
+        assert!(p.validate().is_ok() && p.cuts_off());
+        // A second oversized part (also a copy of A) is asked again.
+        let mut copy = p.active();
+        copy.name = "B".into();
+        copy.x_mm = 300.0;
+        p.add_part(copy);
+        assert!(!p.clip_to_bed && p.needs_clipping());
+        // Selecting parts keeps each one's consent.
+        p.select_part(0);
+        assert!(p.clip_to_bed);
+        p.select_part(1);
+        assert!(!p.clip_to_bed);
+        p.accept_clipping();
+        assert!(p.validate().is_ok());
+        assert!(p.all_parts().iter().all(|part| part.clip_to_bed));
+        // A part that fits gets no consent.
+        let mut small = p.active();
+        small.name = "C".into();
+        small.x_mm = 10.0;
+        small.width_mm = 10.0;
+        small.height_mm = 10.0;
+        p.add_part(small);
+        p.accept_clipping();
+        assert!(!p.clip_to_bed);
     }
     #[test]
     fn only_the_drawing_has_to_lie_on_the_bed() {
@@ -1279,6 +1387,12 @@ mod tests {
         part.parametric = Some(parametric("/"));
         p.parts.push(part.clone());
         part.parametric = Some(parametric("/home/user/zeichnungen"));
+        p.parts.push(part.clone());
+        part.parametric = Some(parametric("/projekte/bilder"));
+        p.parts.push(part.clone());
+        part.parametric = Some(parametric("/projekte/../etc"));
+        p.parts.push(part.clone());
+        part.parametric = Some(parametric(r"\??\UNC\attacker.example\s"));
         p.parts.push(part);
         p.replace_unsafe_image_folders(std::path::Path::new("/projekte"));
         assert_eq!(p.part_parametric.as_ref().unwrap().base_dir, "/projekte");
@@ -1286,9 +1400,14 @@ mod tests {
             p.parts[0].parametric.as_ref().unwrap().base_dir,
             "/projekte"
         );
+        // Outside the project folder, also when local (audit 1.0.3, H1).
+        let dirs: Vec<_> = p.parts[1..]
+            .iter()
+            .map(|part| part.parametric.as_ref().unwrap().base_dir.as_str())
+            .collect();
         assert_eq!(
-            p.parts[1].parametric.as_ref().unwrap().base_dir,
-            "/home/user/zeichnungen"
+            dirs,
+            ["/projekte", "/projekte/bilder", "/projekte", "/projekte"]
         );
     }
 

@@ -454,11 +454,114 @@ type ProjectIdentity = (usize, usize, usize, usize);
 /// Ergebnis eines Werkzeugs im Hintergrund: Projekt und Hinweise.
 type ComposedResult = Result<(Project, Vec<String>), String>;
 
-/// Eine Geste (Ziehen, Tippen in X/Y/B/H) bekommt einen Widerrufen-Schritt.
+/// Was der Benutzer am Projekt einstellt, außer der Lage: Name, Material,
+/// Laserwerte, Zuordnung und Rotationsachse des aktiven Teils. Ändert es
+/// sich, bekommt das wie die Lage einen eigenen Widerrufen-Schritt, damit
+/// Widerrufen es nicht still mit zurücksetzt.
+#[derive(Clone, PartialEq)]
+struct Settings {
+    name: String,
+    material: String,
+    thickness_mm: f32,
+    operation: visicut_core::project::Operation,
+    power_percent: f32,
+    speed_percent: f32,
+    passes: u32,
+    steps: Vec<visicut_core::project::JobStep>,
+    rotary_axis: bool,
+    rotary_diameter_mm: f32,
+    raster: visicut_core::raster::RasterSettings,
+    ignore_filters: Vec<Vec<visicut_core::mapping::Filter>>,
+    cut_order: visicut_core::project::CutOrder,
+    remove_duplicate_lines: bool,
+    similar_colors: bool,
+}
+
+impl Settings {
+    fn of(p: &Project) -> Self {
+        Self {
+            name: p.name.clone(),
+            material: p.material.clone(),
+            thickness_mm: p.thickness_mm,
+            operation: p.operation,
+            power_percent: p.power_percent,
+            speed_percent: p.speed_percent,
+            passes: p.passes,
+            steps: p.steps.clone(),
+            rotary_axis: p.rotary_axis,
+            rotary_diameter_mm: p.rotary_diameter_mm,
+            raster: p.raster,
+            ignore_filters: p.ignore_filters.clone(),
+            cut_order: p.cut_order,
+            remove_duplicate_lines: p.remove_duplicate_lines,
+            similar_colors: p.similar_colors,
+        }
+    }
+
+    fn put(self, p: &mut Project) {
+        p.name = self.name;
+        p.material = self.material;
+        p.thickness_mm = self.thickness_mm;
+        p.operation = self.operation;
+        p.power_percent = self.power_percent;
+        p.speed_percent = self.speed_percent;
+        p.passes = self.passes;
+        p.steps = self.steps;
+        p.rotary_axis = self.rotary_axis;
+        p.rotary_diameter_mm = self.rotary_diameter_mm;
+        p.raster = self.raster;
+        p.ignore_filters = self.ignore_filters;
+        p.cut_order = self.cut_order;
+        p.remove_duplicate_lines = self.remove_duplicate_lines;
+        p.similar_colors = self.similar_colors;
+    }
+}
+
+/// Stand zu Beginn des Bilds, den eine Geste ändern kann.
+struct FrameStart {
+    identity: ProjectIdentity,
+    geometry: [f32; 4],
+    settings: Settings,
+}
+
+impl FrameStart {
+    /// Der Stand vor diesem Bild, wenn sich nur Lage oder Einstellungen
+    /// geändert haben (dasselbe Projekt); sonst nichts.
+    fn before(self, current: &Project) -> Option<Project> {
+        let geometry = [
+            current.x_mm,
+            current.y_mm,
+            current.width_mm,
+            current.height_mm,
+        ];
+        if self.identity != project_identity(current)
+            || (self.geometry == geometry && self.settings == Settings::of(current))
+        {
+            return None;
+        }
+        let mut before = current.clone();
+        [before.x_mm, before.y_mm, before.width_mm, before.height_mm] = self.geometry;
+        self.settings.put(&mut before);
+        Some(before)
+    }
+}
+
+/// Zeichnung (Adresse, Länge), Zahl der Teile und aktives Teil.
+fn project_identity(p: &Project) -> ProjectIdentity {
+    (
+        p.svg.as_ptr() as usize,
+        p.svg.len(),
+        p.part_count(),
+        p.active_part,
+    )
+}
+
+/// Eine Geste (Ziehen, Tippen in X/Y/B/H, Ändern einer Einstellung) bekommt
+/// einen Widerrufen-Schritt.
 #[derive(Default)]
 struct Gesture {
-    /// Projekt und Lage zu Beginn des Bilds.
-    start: Option<(ProjectIdentity, [f32; 4])>,
+    /// Projekt, Lage und Einstellungen zu Beginn des Bilds.
+    start: Option<FrameStart>,
     /// Für die laufende Geste ist schon ein Schritt gemerkt.
     open: bool,
     /// In diesem Bild hat eine Aktion selbst einen Schritt gemerkt.
@@ -742,6 +845,14 @@ struct Pending {
     /// Zeichnung größer als der Bauraum: abschneiden, skalieren oder
     /// abbrechen; danach läuft der Befehl (Senden, Export, Vorschau) weiter.
     bed_overflow: Option<Command>,
+    /// Eine Gravur wird am Bettrand beschnitten: abbrechen oder weiter zur
+    /// Sende-Bestätigung.
+    engrave_trim: Option<PreparedJob>,
+    /// Gravur zu nah am linken oder rechten Bettrand: 1 mm nach innen
+    /// versetzen oder so lassen; danach läuft der Befehl weiter.
+    engrave_edge: Option<Command>,
+    /// „Nicht versetzen“ gilt, solange diese Teile (Index, x) so liegen.
+    edge_declined: Vec<(usize, f32)>,
     /// Rückfrage beim Beenden mit ungesicherter Materialbibliothek.
     library_quit: bool,
 }
@@ -754,6 +865,8 @@ impl Pending {
             || self.clear_cache.is_some()
             || self.send.is_some()
             || self.bed_overflow.is_some()
+            || self.engrave_trim.is_some()
+            || self.engrave_edge.is_some()
             || self.library_quit
     }
 }
@@ -780,6 +893,9 @@ struct CanvasView {
     show_grid: bool,
     /// Ziehen an einem Anfasser des gewählten Teils.
     handle_drag: Option<HandleDrag>,
+    /// Das Teil, an dessen Anfasser gezogen wird: Wird inzwischen ein
+    /// anderes gewählt, endet das Ziehen, statt das neue zu ändern.
+    handle_part: Option<ProjectIdentity>,
 }
 
 /// Arbeiten in anderen Threads und Prozessen und ihre noch offenen Ergebnisse.
@@ -959,6 +1075,7 @@ impl VisiCutR {
                 all_outlines: None,
                 outlines_pending: None,
                 handle_drag: None,
+                handle_part: None,
             },
             copied: None,
             sendable: false,
@@ -1318,12 +1435,19 @@ impl VisiCutR {
         self.save_settings();
     }
 
-    /// Fehler und Warnungen: Statuszeile und ein Hinweisdialog.
-    fn report(&mut self, message: String) {
-        // Nach einem Fehler (etwa beim Öffnen) nicht das falsche Projekt senden.
+    /// `--execute` entfällt: Das Öffnen wurde abgebrochen oder ist nicht
+    /// vollständig gelungen, gesendet würde das alte oder ein unvollständiges
+    /// Projekt.
+    fn cancel_execute(&mut self) {
         if let Some(options) = &mut self.background.launch_options {
             options.execute = false;
         }
+    }
+
+    /// Fehler und Warnungen: Statuszeile und ein Hinweisdialog.
+    fn report(&mut self, message: String) {
+        // Nach einem Fehler (etwa beim Öffnen) nicht das falsche Projekt senden.
+        self.cancel_execute();
         self.messages.status = message.lines().next().unwrap_or_default().to_owned();
         self.messages.alert = Some(match self.messages.alert.take() {
             Some(previous) if previous != message => format!("{previous}\n\n{message}"),
@@ -1443,8 +1567,12 @@ impl VisiCutR {
 
     /// Ein anderes Projekt ersetzt das bisherige: dessen Stände dürfen nicht
     /// mehr zurückkommen, sonst sicherte ⌘S sie unter dem neuen Dateinamen.
+    /// Auch ein wartendes Senden oder Exportieren und ein begonnenes
+    /// Umbenennen galten dem alten Projekt.
     fn forget_history(&mut self) {
         self.history.clear();
+        self.background.after_preview = None;
+        self.file.name_draft = None;
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1630,6 +1758,9 @@ impl VisiCutR {
         self.project.part_source_file = None;
         self.project.part_parametric = None;
         self.project.part_text = None;
+        // Abschneiden am Bettrand gilt nur für die Zeichnung, für die es
+        // bestätigt wurde.
+        self.project.clip_to_bed = false;
         self.project.name = name;
         self.project.width_mm = preview.width_mm;
         self.project.height_mm = preview.height_mm;
@@ -1928,6 +2059,10 @@ impl VisiCutR {
                     notes.extend(more);
                     self.apply_composed(ctx, project, Vec::new());
                     let added = self.project.part_count().saturating_sub(before);
+                    if added < rest.len() {
+                        // Eine Datei fehlt: nicht das unvollständige Projekt senden.
+                        self.cancel_execute();
+                    }
                     if added > 0 {
                         self.messages.status = tr!(
                             "{count} Datei(en) als Teile hinzugefügt · Widerrufen macht es rückgängig",
@@ -1935,8 +2070,14 @@ impl VisiCutR {
                         );
                     }
                 }
-                Err(e) => notes.push(e.to_string()),
+                Err(e) => {
+                    self.cancel_execute();
+                    notes.push(e.to_string());
+                }
             }
+        }
+        if !projects.is_empty() {
+            self.cancel_execute();
         }
         if !notes.is_empty() {
             self.messages.alert = Some(notes.join("\n"));
@@ -2153,7 +2294,7 @@ impl VisiCutR {
         // Im Hintergrund (Skripte laufen bis zu 5 s); das Ergebnis gilt nur
         // für den Stand, aus dem es berechnet wurde.
         let project = self.project.clone();
-        let identity = self.project_identity();
+        let identity = project_identity(&self.project);
         let (sender, receiver) = std::sync::mpsc::channel();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
@@ -2180,10 +2321,13 @@ impl VisiCutR {
                 Err(tr("Grafik konnte nicht erzeugt werden").into())
             }
         };
-        let current = *identity == self.project_identity();
+        let current = *identity == project_identity(&self.project);
         self.background.parameters = None;
         match result {
-            Ok((project, notes)) if current => self.apply_composed(ctx, project, notes),
+            Ok((project, notes)) if current => {
+                let merged = merge_parametric_result(&self.project, &project);
+                self.apply_composed(ctx, merged, notes)
+            }
             // Das Projekt hat sich inzwischen geändert: Ergebnis verwerfen.
             Ok(_) => self.parameters.reset(),
             Err(e) => {
@@ -2345,50 +2489,54 @@ impl VisiCutR {
         self.gesture.explicit = true;
     }
 
-    /// Lage und Größe des aktiven Teils zu Beginn des Bilds, für Widerrufen
-    /// von Ziehen, Anfassern und den Feldern X/Y/B/H (siehe
+    /// Lage, Größe und Einstellungen des aktiven Teils zu Beginn des Bilds,
+    /// für Widerrufen von Ziehen, Anfassern, den Feldern X/Y/B/H und
+    /// geänderten Einstellungen (siehe
     /// [`Self::end_frame_geometry`]).
     fn begin_frame_geometry(&mut self, ctx: &egui::Context) {
         // Eine Geste endet, wenn keine Taste gedrückt ist und kein Feld den
         // Fokus hat; die nächste Änderung bekommt dann einen eigenen Schritt.
-        let idle = !ctx.input(|i| i.pointer.any_down()) && ctx.memory(|m| m.focused().is_none());
+        // Eine gehaltene Pfeiltaste ist eine Geste, nicht ein Schritt je Wiederholung.
+        let arrow = |i: &egui::InputState| {
+            [
+                Key::ArrowLeft,
+                Key::ArrowRight,
+                Key::ArrowUp,
+                Key::ArrowDown,
+            ]
+            .into_iter()
+            .any(|key| i.key_down(key))
+        };
+        let idle = !ctx.input(|i| i.pointer.any_down() || arrow(i))
+            && ctx.memory(|m| m.focused().is_none());
         if idle {
             self.gesture.open = false;
         }
-        self.gesture.start = Some((self.project_identity(), self.geometry()));
+        self.gesture.start = Some(FrameStart {
+            identity: project_identity(&self.project),
+            geometry: self.geometry(),
+            settings: Settings::of(&self.project),
+        });
         self.gesture.explicit = false;
     }
 
-    /// Hat sich in diesem Bild nur die Lage des aktiven Teils geändert und
+    /// Hat sich in diesem Bild nur Lage oder Einstellung des aktiven Teils geändert und
     /// hat keine Aktion selbst einen Schritt gemerkt, wird der Stand vor der
     /// Geste gemerkt: einmal je Geste, nicht je Bild.
     fn end_frame_geometry(&mut self) {
-        let Some((identity, before)) = self.gesture.start.take() else {
+        let Some(start) = self.gesture.start.take() else {
             return;
         };
-        if self.gesture.explicit
-            || self.gesture.open
-            || identity != self.project_identity()
-            || before == self.geometry()
-        {
+        if self.gesture.explicit || self.gesture.open {
             return;
         }
+        let Some(before) = start.before(&self.project) else {
+            return;
+        };
         let mut snapshot = self.snapshot();
-        let p = &mut snapshot.project;
-        [p.x_mm, p.y_mm, p.width_mm, p.height_mm] = before;
+        snapshot.project = before;
         self.history.record(snapshot);
         self.gesture.open = true;
-    }
-
-    /// Dasselbe Projekt wie zu Beginn des Bilds (kein Öffnen, Widerrufen
-    /// oder Werkzeug, das die Zeichnung ersetzt).
-    fn project_identity(&self) -> ProjectIdentity {
-        (
-            self.project.svg.as_ptr() as usize,
-            self.project.svg.len(),
-            self.project.part_count(),
-            self.project.active_part,
-        )
     }
 
     fn geometry(&self) -> [f32; 4] {
@@ -2519,6 +2667,9 @@ impl VisiCutR {
         if !self.sendable {
             return;
         }
+        // Eben getippte Maschinenwerte gelten wie beim Senden.
+        self.devices
+            .commit_draft(&mut self.project, &mut self.messages.status);
         let Some(prepared) = self.prepared_or_start(ctx, Command::Export) else {
             return;
         };
@@ -2589,7 +2740,12 @@ impl VisiCutR {
             return;
         }
         if let Some(prepared) = self.prepared_or_start(ctx, Command::Send) {
-            self.pending.send = Some(prepared);
+            // Eine beschnittene Gravur wird vor dem Lasern eigens bestätigt.
+            if trimmed_engraving_names(&self.project).is_empty() {
+                self.pending.send = Some(prepared);
+            } else {
+                self.pending.engrave_trim = Some(prepared);
+            }
         }
     }
 
@@ -2614,6 +2770,10 @@ impl VisiCutR {
         self.navigation.page = page;
         if page == Page::Preview && self.project.needs_clipping() {
             self.pending.bed_overflow = Some(Command::Preview);
+            return;
+        }
+        if page == Page::Preview && self.engraving_at_edge() {
+            self.pending.engrave_edge = Some(Command::Preview);
             return;
         }
         if page == Page::Preview && self.preview.outdated() && !self.project.svg.is_empty() {
@@ -3204,6 +3364,12 @@ impl VisiCutR {
             self.pending.bed_overflow = Some(command);
             return;
         }
+        if matches!(command, Command::Export | Command::Send | Command::Preview)
+            && self.engraving_at_edge()
+        {
+            self.pending.engrave_edge = Some(command);
+            return;
+        }
         match command {
             Command::New => self.request(ctx, Replace::New),
             Command::Open => self.choose_file(ctx),
@@ -3315,7 +3481,12 @@ impl VisiCutR {
         }
         // Auch bei offener Auswahlliste (etwa Material, dort wird getippt)
         // gehören Tasten wie Rücktaste und Pfeile der Liste, nicht dem Motiv.
-        if self.busy() || ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(ctx) {
+        // Die übrigen Tasten bearbeiten das Motiv, das nur „Vorbereiten“ zeigt.
+        if self.navigation.page != Page::Prepare
+            || self.busy()
+            || ctx.memory(|m| m.focused().is_some())
+            || egui::Popup::is_any_open(ctx)
+        {
             return;
         }
         // Widerrufen, Wiederholen, Löschen und Duplizieren nur ohne aktives Eingabefeld,
@@ -3748,6 +3919,10 @@ impl VisiCutR {
                             // kumulativ.
                             .update_while_editing(false)
                             .range(0.1..=10000.0)
+                            // Einen Maßstab außerhalb nicht schon beim
+                            // Aufklappen auf den Bereich klemmen (und so die
+                            // Größe ändern).
+                            .clamp_existing_to_range(false)
                             .fixed_decimals(2)
                     }
                     let hover = tr("Faktor eingeben; Enter skaliert");
@@ -3772,6 +3947,7 @@ impl VisiCutR {
                         egui::DragValue::new(value)
                             .speed(0.1)
                             .range(0.1..=10000.0)
+                            .clamp_existing_to_range(false)
                             .fixed_decimals(2)
                     }
                     let changed_w = ui.add_sized([field_w, height], size(&mut w)).changed();
@@ -3930,24 +4106,44 @@ impl VisiCutR {
         // ragt es nur über das Bett hinaus, ein Hinweis in Orange.
         let overflow = !self.project.svg.is_empty()
             && self.project.bed_overflow().iter().any(|v| *v > 0.0)
-            && (self.project.clip_to_bed || self.project.needs_clipping());
-        if overflow {
+            && (self.project.cuts_off() || self.project.needs_clipping());
+        // Eine Gravur, die am Rand beschnitten wird, bekommt eine eigene Zeile.
+        let trimmed = if self.project.validate().is_ok() {
+            trimmed_engraving_names(&self.project)
+        } else {
+            String::new()
+        };
+        if overflow || !trimmed.is_empty() {
             egui::Frame::new()
                 .fill(BANNER_WARNING)
                 .inner_margin(egui::Margin::symmetric(20, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.colored_label(
-                        Color32::WHITE,
-                        format!(
-                            "⚠ {}",
-                            if self.project.clip_to_bed {
-                                tr("Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten")
-                            } else {
-                                tr("Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren")
-                            }
-                        ),
-                    );
+                    if overflow {
+                        ui.colored_label(
+                            Color32::WHITE,
+                            format!(
+                                "⚠ {}",
+                                if self.project.needs_clipping() {
+                                    tr("Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren")
+                                } else {
+                                    tr("Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten")
+                                }
+                            ),
+                        );
+                    }
+                    if !trimmed.is_empty() {
+                        ui.colored_label(
+                            Color32::WHITE,
+                            format!(
+                                "⚠ {}",
+                                tr!(
+                                    "Gravur wird beschnitten: {names}. Im orange schraffierten Rand graviert der Laser nicht.",
+                                    names = trimmed
+                                )
+                            ),
+                        );
+                    }
                 });
         } else if !self.project.svg.is_empty()
             && let Err(e) = self.project.validate()
@@ -4319,12 +4515,12 @@ impl VisiCutR {
         let bed_mm = Vec2::new(self.project.bed_width_mm, self.project.bed_height_mm);
         // Was über das Bett hinausragt, bleibt sichtbar (links, oben,
         // rechts, unten in mm), solange Abschneiden ansteht oder gilt.
-        let [left, top, right, bottom] =
-            if self.project.clip_to_bed || self.project.needs_clipping() {
-                self.project.bed_overflow()
-            } else {
-                [0.0; 4]
-            };
+        let [left, top, right, bottom] = if self.project.cuts_off() || self.project.needs_clipping()
+        {
+            self.project.bed_overflow()
+        } else {
+            [0.0; 4]
+        };
         let (before, after) = (Vec2::new(left, top), Vec2::new(right, bottom));
         let extent_mm = bed_mm + before + after;
         let available = ui.available_size() - Vec2::splat(RULER + MARGIN);
@@ -4370,6 +4566,32 @@ impl VisiCutR {
                     self.motif_on_bed(ui, &painter, view, texture, clicked);
                     if overflowing {
                         paint_cut_off(&painter, full, view.rect);
+                    }
+                    // Rand, in dem eine Gravur beschnitten wird, orange.
+                    if self.project.validate().is_ok() {
+                        for trimmed in ltt::trimmed_engravings(&self.project) {
+                            for [l, t, r, b] in trimmed.margins {
+                                // Der Rand ist meist unter 1 mm breit: mindestens
+                                // 6 Punkte zum Bett hin, damit er sichtbar bleibt.
+                                let mut rect = view.to_screen([l, t, r - l, b - t]);
+                                if rect.width() < 6.0 {
+                                    if l < self.project.bed_width_mm / 2.0 {
+                                        rect.max.x = rect.min.x + 6.0;
+                                    } else {
+                                        rect.min.x = rect.max.x - 6.0;
+                                    }
+                                }
+                                // Kräftiger als die rote Fläche: liegt über dem Motiv.
+                                painter.rect_filled(rect, 0.0, BANNER_WARNING.gamma_multiply(0.45));
+                                paint_hatch(&painter, rect, Color32::WHITE);
+                                painter.rect_stroke(
+                                    rect,
+                                    0.0,
+                                    Stroke::new(1.5, BANNER_WARNING),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
                     }
                 }
                 None => {
@@ -4802,8 +5024,17 @@ impl VisiCutR {
         texture: egui::TextureId,
         clicked: &mut Option<Command>,
     ) {
+        let part = project_identity(&self.project);
+        if self.canvas.handle_drag.is_some() && self.canvas.handle_part != Some(part) {
+            self.canvas.handle_drag = None;
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         self.resize_handles(ui, motif, view, shift);
+        if self.canvas.handle_drag.is_none() {
+            self.canvas.handle_part = None;
+        } else if self.canvas.handle_part.is_none() {
+            self.canvas.handle_part = Some(part);
+        }
         // Drehanfasser über der Mitte, bei wenig Platz darunter.
         let above = motif.top() - 22.0 >= view.rect.top();
         let (edge, knob) = if above {
@@ -4818,6 +5049,11 @@ impl VisiCutR {
             )
         };
         self.rotate_handle(ui, motif, knob, shift, clicked);
+        if self.canvas.handle_drag.is_none() {
+            self.canvas.handle_part = None;
+        } else if self.canvas.handle_part.is_none() {
+            self.canvas.handle_part = Some(part);
+        }
         let painter = ui.painter();
         painter.line_segment([edge, knob], HANDLE_STROKE);
         painter.circle(knob, 4.5, Color32::WHITE, HANDLE_STROKE);
@@ -5070,6 +5306,10 @@ impl VisiCutR {
             self.clear_cache_dialog(ctx);
         } else if self.pending.bed_overflow.is_some() {
             self.bed_overflow_dialog(ctx);
+        } else if self.pending.engrave_edge.is_some() {
+            self.engrave_edge_dialog(ctx);
+        } else if self.pending.engrave_trim.is_some() {
+            self.engrave_trim_dialog(ctx);
         } else if self.pending.send.is_some() {
             self.send_dialog(ctx);
         } else {
@@ -5231,7 +5471,7 @@ impl VisiCutR {
                 }
                 self.fit_policy = None;
             }
-            None if cancel || modal.should_close() => {}
+            None if cancel || modal.should_close() => self.cancel_execute(),
             None => self.pending.import = Some(pending),
         }
     }
@@ -5297,12 +5537,14 @@ impl VisiCutR {
         }
         match choice {
             Some(true) => {
-                self.project.clip_to_bed = true;
+                self.project.accept_clipping();
                 self.run(ctx, command);
             }
             Some(false) => {
                 self.checkpoint();
-                let factor = self.project.scale_to_bed();
+                let factor = self
+                    .project
+                    .scale_to_bed(visicut_core::ltt::engrave_margin_mm(&self.project));
                 self.file.dirty = true;
                 self.messages.status = tr!(
                     "Auf den Bauraum skaliert ({percent} %)",
@@ -5312,6 +5554,121 @@ impl VisiCutR {
             }
             None if modal.should_close() => {}
             None => self.pending.bed_overflow = Some(command),
+        }
+    }
+
+    /// Eine Gravur liegt zu nah am Bettrand und wurde dafür noch nicht mit
+    /// „Nicht versetzen“ bestätigt.
+    fn engraving_at_edge(&self) -> bool {
+        let edge = ltt::engravings_at_edge(&self.project);
+        !edge.is_empty() && edge_positions(&self.project, &edge) != self.pending.edge_declined
+    }
+
+    /// Gravur zu nah am Rand: um 1 mm nach innen versetzen oder so lassen.
+    fn engrave_edge_dialog(&mut self, ctx: &egui::Context) {
+        let Some(command) = self.pending.engrave_edge.take() else {
+            return;
+        };
+        let edge = ltt::engravings_at_edge(&self.project);
+        let names = edge
+            .iter()
+            .map(|e| {
+                if e.name.is_empty() {
+                    tr("Motiv").to_string()
+                } else {
+                    format!("„{}“", e.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let movable = !edge.is_empty() && edge.iter().all(|e| e.shift_mm.is_some());
+        let mut keep = false;
+        let mut shift = false;
+        let modal = form::dialog(ctx, egui::Id::new("engrave_edge"), form::ACCENT, |ui| {
+            form::dialog_title(ui, tr("Gravur zu nah am Bettrand"), true, form::ACCENT);
+            form::dialog_text(
+                ui,
+                tr!(
+                    "Betroffen: {names}. Beim Gravieren versetzt der Laserkopf jede Zeile je nach Tempo ein Stück; direkt am linken oder rechten Rand fehlt dafür der Platz, und der Auftrag wird abgelehnt.",
+                    names = names
+                ),
+            );
+            if movable {
+                form::dialog_recommendation(
+                    ui,
+                    tr("Die Gravur 1 mm vom Rand nach innen versetzen."),
+                );
+            } else {
+                ui.add_space(4.0);
+                form::dialog_text(
+                    ui,
+                    tr(
+                        "Die Gravur ist zu breit, um sie 1 mm vom Rand zu versetzen; bitte verkleinern.",
+                    ),
+                );
+            }
+            form::dialog_buttons(ui, |ui| {
+                keep = ui
+                    .add(form::secondary_button(tr("Nicht versetzen")))
+                    .clicked();
+                if movable {
+                    shift = ui
+                        .add(form::primary_button(tr("1 mm vom Rand versetzen")))
+                        .clicked();
+                }
+            });
+        });
+        if shift {
+            self.checkpoint();
+            for e in &edge {
+                if let Some(dx) = e.shift_mm {
+                    self.project.move_part_x(e.index, dx);
+                }
+            }
+            self.file.dirty = true;
+            self.messages.status = tr("Gravur 1 mm vom Bettrand versetzt").into();
+            self.run(ctx, command);
+        } else if keep {
+            self.pending.edge_declined = edge_positions(&self.project, &edge);
+            self.run(ctx, command);
+        } else if !modal.should_close() {
+            self.pending.engrave_edge = Some(command);
+        }
+    }
+
+    /// Gravur wird am Bettrand beschnitten: vor dem Lasern bestätigen.
+    fn engrave_trim_dialog(&mut self, ctx: &egui::Context) {
+        let Some(prepared) = self.pending.engrave_trim.take() else {
+            return;
+        };
+        let names = trimmed_engraving_names(&self.project);
+        let mut proceed = false;
+        let mut cancel = false;
+        let modal = form::dialog(ctx, egui::Id::new("engrave_trim"), form::ACCENT, |ui| {
+            form::dialog_title(ui, tr("Gravur wird beschnitten"), true, form::ACCENT);
+            form::dialog_text(
+                ui,
+                tr!(
+                    "Betroffen: {names}. Die Gravur reicht über das Bett hinaus oder in den Rand, den der Laserkopf für den Zeilenversatz braucht. Dort wird nicht graviert.",
+                    names = names
+                ),
+            );
+            form::dialog_recommendation(
+                ui,
+                tr("Abbrechen und das Motiv weiter nach innen schieben."),
+            );
+            // Die empfohlene Wahl ist hier das Abbrechen: Hauptknopf rechts.
+            form::dialog_buttons(ui, |ui| {
+                proceed = ui
+                    .add(form::secondary_button(tr("Trotzdem weiter")))
+                    .clicked();
+                cancel = ui.add(form::primary_button(tr("Abbrechen"))).clicked();
+            });
+        });
+        if proceed {
+            self.pending.send = Some(prepared);
+        } else if !cancel && !modal.should_close() {
+            self.pending.engrave_trim = Some(prepared);
         }
     }
 
@@ -5408,6 +5765,7 @@ impl VisiCutR {
         });
         if cancel {
             self.background.reading = None;
+            self.cancel_execute();
             self.messages.status = tr("Lesen der Dateien abgebrochen").into();
         }
     }
@@ -5429,7 +5787,17 @@ impl VisiCutR {
             });
         });
         if send {
-            self.transmit(prepared);
+            // Sicherheitsnetz: gesendet wird nur, was noch zum Projekt passt.
+            // Hat sich das Projekt seit der Bestätigung geändert, gilt die
+            // Vorbereitung nicht mehr (Audit 1.0.3, M3).
+            if matches!(self.preview.prepared(&self.project), Some(Ok(_))) {
+                self.transmit(prepared);
+            } else {
+                self.report(
+                    tr("Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden")
+                        .into(),
+                );
+            }
         } else if !cancel && !modal.should_close() {
             self.pending.send = Some(prepared);
         }
@@ -5794,6 +6162,73 @@ impl BedView {
     }
 }
 
+/// Übernimmt aus dem Ergebnis eines parametrischen Teils nur dessen neue
+/// Grafik (Zeichnung, Lage, Größe, Parameter, Schritte). Alles andere kommt
+/// aus dem aktuellen Projekt: Während das Skript lief, kann der Anwender das
+/// Gerät gewechselt oder Material und Leistung geändert haben; die Kopie im
+/// Ergebnis trüge noch die alten Werte (Audit 1.0.3, M2).
+fn merge_parametric_result(current: &Project, result: &Project) -> Project {
+    let mut merged = current.clone();
+    let new = result.active();
+    let mut all = merged.all_parts();
+    let active = merged.active_part.min(all.len().saturating_sub(1));
+    if let Some(part) = all.get_mut(active) {
+        part.svg = new.svg;
+        part.x_mm = new.x_mm;
+        part.y_mm = new.y_mm;
+        part.width_mm = new.width_mm;
+        part.height_mm = new.height_mm;
+        part.parametric = new.parametric;
+        part.steps = new.steps;
+        part.ignore_filters = new.ignore_filters;
+    }
+    merged.replace_parts(all, active);
+    merged
+}
+
+/// Index und x-Lage der Teile mit Gravur am Rand, für „Nicht versetzen“.
+fn edge_positions(project: &Project, edge: &[ltt::EdgeEngraving]) -> Vec<(usize, f32)> {
+    let all = project.all_parts();
+    edge.iter()
+        .filter_map(|e| all.get(e.index).map(|part| (e.index, part.x_mm)))
+        .collect()
+}
+
+/// Namen der Teile, deren Gravur am Bettrand beschnitten wird, durch
+/// Komma getrennt; leer, wenn keine.
+fn trimmed_engraving_names(project: &Project) -> String {
+    ltt::trimmed_engravings(project)
+        .into_iter()
+        .map(|t| {
+            if t.name.is_empty() {
+                tr("Motiv").to_string()
+            } else {
+                format!("„{}“", t.name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Schraffiert eine Fläche in `color`.
+fn paint_hatch(painter: &egui::Painter, strip: Rect, color: Color32) {
+    let hatch = painter.with_clip_rect(painter.clip_rect().intersect(strip));
+    hatch.rect_filled(strip, 0.0, color.gamma_multiply(0.18));
+    const STEP: f32 = 12.0;
+    let stroke = Stroke::new(1.0, color.gamma_multiply(0.6));
+    let mut x = strip.left() - strip.height();
+    while x < strip.right() {
+        hatch.line_segment(
+            [
+                Pos2::new(x, strip.bottom()),
+                Pos2::new(x + strip.height(), strip.top()),
+            ],
+            stroke,
+        );
+        x += STEP;
+    }
+}
+
 /// Rot schraffiert, was außerhalb des Betts liegt und abgeschnitten wird;
 /// der Bettrand als rote Strichlinie.
 fn paint_cut_off(painter: &egui::Painter, full: Rect, bed: Rect) {
@@ -5811,21 +6246,7 @@ fn paint_cut_off(painter: &egui::Painter, full: Rect, bed: Rect) {
         ),
     ];
     for strip in strips.into_iter().filter(|r| r.is_positive()) {
-        let hatch = painter.with_clip_rect(painter.clip_rect().intersect(strip));
-        hatch.rect_filled(strip, 0.0, red.gamma_multiply(0.18));
-        const STEP: f32 = 12.0;
-        let stroke = Stroke::new(1.0, red.gamma_multiply(0.6));
-        let mut x = strip.left() - strip.height();
-        while x < strip.right() {
-            hatch.line_segment(
-                [
-                    Pos2::new(x, strip.bottom()),
-                    Pos2::new(x + strip.height(), strip.top()),
-                ],
-                stroke,
-            );
-            x += STEP;
-        }
+        paint_hatch(painter, strip, red);
     }
     let edge = bed.shrink(0.5);
     painter.extend(egui::Shape::dashed_line(
@@ -6056,6 +6477,7 @@ impl VisiCutR {
     /// Werkzeugfenster (Text und Formen, Vektorisieren, Reststücke, Geräte)
     /// und Dialoge zu Updates, FabLab-Einstellungen und Tastenkürzeln.
     fn tool_windows(&mut self, ctx: &egui::Context) {
+        form::lock_tool_windows(ctx, self.dialog_open());
         self.compose_window(ctx);
         // Die Rückfrage bei ungesicherten Änderungen stellt `request`.
         if let Some((svg, name)) = self
@@ -6339,6 +6761,35 @@ mod tests {
     }
 
     #[test]
+    fn changed_settings_get_their_own_undo_step() {
+        let mut project = Project {
+            material: "Pappe".into(),
+            power_percent: 40.0,
+            ..Project::default()
+        };
+        let start = |p: &Project| FrameStart {
+            identity: project_identity(p),
+            geometry: [p.x_mm, p.y_mm, p.width_mm, p.height_mm],
+            settings: Settings::of(p),
+        };
+        // Nothing changed: no step.
+        assert!(start(&project).before(&project).is_none());
+        // Material and power changed: the step holds the old values.
+        let frame = start(&project);
+        project.material = "Holz".into();
+        project.power_percent = 80.0;
+        let before = frame.before(&project).unwrap();
+        assert_eq!(before.material, "Pappe");
+        assert_eq!(before.power_percent, 40.0);
+        // A move afterwards keeps the new material in its step.
+        let frame = start(&project);
+        project.x_mm += 1.0;
+        let before = frame.before(&project).unwrap();
+        assert_eq!(before.material, "Holz");
+        assert_eq!(before.x_mm, project.x_mm - 1.0);
+    }
+
+    #[test]
     fn undo_keeps_target_and_machine_of_the_selected_device() {
         use visicut_core::device::{DeviceStore, LaserDevice};
         let a = LaserDevice::fau();
@@ -6402,6 +6853,32 @@ mod tests {
                 command.title()
             );
         }
+    }
+
+    #[test]
+    fn parametric_result_keeps_device_and_settings() {
+        let current = Project {
+            svg: "<svg/>".into(),
+            hostname: "192.0.2.2".into(),
+            material: "Acryl".into(),
+            power_percent: 55.0,
+            ..Project::default()
+        };
+        // The result was computed from a copy taken before the change.
+        let result = Project {
+            svg: "<svg><rect/></svg>".into(),
+            hostname: "192.0.2.1".into(),
+            material: "HDF".into(),
+            power_percent: 20.0,
+            width_mm: 42.0,
+            ..Project::default()
+        };
+        let merged = merge_parametric_result(&current, &result);
+        assert_eq!(merged.svg, result.svg);
+        assert_eq!(merged.width_mm, 42.0);
+        assert_eq!(merged.hostname, "192.0.2.2");
+        assert_eq!(merged.material, "Acryl");
+        assert_eq!(merged.power_percent, 55.0);
     }
 
     #[test]

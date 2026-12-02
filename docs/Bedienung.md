@@ -186,6 +186,18 @@ wird das neue Format verwendet; die ursprüngliche Datei wird beim Öffnen
 nicht verändert.
 Entwürfe können auch ohne Motiv oder mit einer noch unpassenden Position
 gesichert werden; das Senden prüft strengere Bedingungen.
+
+**Motiv größer als der Bauraum:** Ragt ein Teil über das Arbeitsbett hinaus,
+ist der Überstand auf der Arbeitsfläche rot schraffiert, und Senden, Export
+und Vorschau fragen nach. „Akzeptieren und abschneiden“ lasert nur, was auf
+dem Bett liegt; „Auf Bauraum skalieren“ verkleinert alle Teile gemeinsam;
+„Ablehnen“ bricht ab. Die Zustimmung gilt nur für die Teile, für die sie
+gegeben wurde; ein neues Teil oder eine neu geöffnete Zeichnung fragt
+erneut. Eine Gravur braucht links und rechts Platz für den Zeilenversatz
+des Laserkopfs: Wird sie dort beschnitten, zeigt die Arbeitsfläche diesen
+Rand orange, und vor dem Senden kommt eine eigene Rückfrage (empfohlen:
+abbrechen und das Motiv nach innen schieben). Liegt eine Gravur zu nah am
+Rand, bietet VisiCutR an, sie 1 mm nach innen zu versetzen.
 VisiCut-Projekte (`.plf`) werden importiert: Alle Teile erscheinen als
 benannte Gruppen an ihrer gespeicherten Position und Größe auf dem
 Arbeitsbett. Die Zuordnungen der SVG-Teile werden als Bearbeitungsschritte
@@ -246,13 +258,12 @@ Liste stehen in `app-settings.json` im Einstellungsordner neben der
 Geräteliste. Die macOS-App speichert die Sprache in den Benutzereinstellungen;
 der UI-Test läuft immer auf Deutsch.
 
-**Updates**: Beide Oberflächen fragen höchstens alle 14 Tage beim Start bei
+**Updates**: VisiCutR fragt höchstens alle 14 Tage beim Start bei
 GitHub nach dem neuesten Release von `dbambus/VisiCutR`
 (`api.github.com/repos/dbambus/VisiCutR/releases/latest`). Ist es neuer als
 die laufende Version, erscheint ein Hinweis mit den Release-Notizen und einem
 Link zur Download-Seite; installiert wird nichts automatisch. Abschalten unter
-**Einstellungen → Allgemein** (macOS) bzw. im Einstellungsfenster (Windows,
-Linux); dort und im App-Menü (macOS) lässt sich auch sofort prüfen. Fehler der
+**Einstellungen → Allgemein**; dort lässt sich auch sofort prüfen. Fehler der
 automatischen Prüfung erscheinen nur in der Statuszeile.
 
 Ungesicherte Änderungen fragen nicht nach dem Sichern (beide Oberflächen):

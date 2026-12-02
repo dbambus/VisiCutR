@@ -1,3 +1,13 @@
+![GitHub release](https://img.shields.io/github/v/release/dbambus/VisiCutR)
+![GitHub all releases](https://img.shields.io/github/downloads/dbambus/VisiCutR/total)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)
+![Rust](https://img.shields.io/badge/Rust-1.90-orange?logo=rust)
+![GitHub stars](https://img.shields.io/github/stars/dbambus/VisiCutR)
+![GitHub contributors](https://img.shields.io/github/contributors/dbambus/VisiCutR)
+![License](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue)
+
+[![VisiCutR releases](https://github.com/dbambus/VisiCutR/actions/workflows/rust-desktop.yml/badge.svg)](https://github.com/dbambus/VisiCutR/actions/workflows/rust-desktop.yml)
+
 # VisiCutR
 
 Prepare laser jobs from SVG, PDF, DXF, EPS, images, G-code, VisiCut projects
@@ -5,6 +15,7 @@ Prepare laser jobs from SVG, PDF, DXF, EPS, images, G-code, VisiCut projects
 the FAU FabLab LTT iLaser 4000. VisiCutR is a Rust reimplementation of
 [VisiCut](https://github.com/t-oster/VisiCut) by [dbambus](https://github.com/dbambus),
 with the same egui interface on Windows, Linux and macOS. No Java is required.
+See [Origin](#origin) for where the project comes from.
 
 ![Preparing a sign: engraving, marking and cutting assigned by colour rules, material and thickness from the FAU library](docs/images/prepare.png)
 
@@ -43,12 +54,21 @@ bash scripts/bundle-macos.sh   # macOS app in dist/VisiCutR.app
 A push to `master` builds all three platforms and publishes a release when
 the version in `Cargo.toml` has none yet; see [docs/Entwicklung.md](docs/Entwicklung.md).
 
-## Java VisiCut
+## Origin
 
-This repository is a fork of [t-oster/VisiCut](https://github.com/t-oster/VisiCut).
+VisiCutR started as a fork of [VisiCut](https://github.com/t-oster/VisiCut)
+by Thomas Oster and contributors, the Java laser cutter software from the
+[Fab Lab Aachen](https://hci.rwth-aachen.de/visicut) used in many fab labs.
+It keeps VisiCut's way of working, opens its project files (PLF) and ports
+the LTT driver of [LibLaserCut](https://github.com/t-oster/LibLaserCut): the
+jobs VisiCutR sends are compared byte by byte with the Java driver. The settings and
+materials come from the [FAU FabLab](https://fablab.fau.de).
+
 The Java source tree is no longer on `master`; the tag `java-reference` holds
 the state the byte comparison was made with, and `scripts/java-parity/`
 builds it on demand ([docs/Java-Vergleich.md](docs/Java-Vergleich.md)).
+VisiCutR is an independent project: please report problems
+[here](https://github.com/dbambus/VisiCutR/issues), not to VisiCut.
 
 License: [LGPL v3 or later](COPYING.LESSER), with the accompanying [GPL v3](COPYING);
 see [LICENSE](LICENSE).

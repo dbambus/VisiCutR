@@ -10,13 +10,17 @@ on:
     # Everything but the documentation belongs to the application.
     paths-ignore:
       - "docs/**"
+  # Weekly dependency check: new advisories appear without any push.
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: visicutr-${{ github.workflow }}-${{ github.ref }}
+  # The weekly check has its own group: it must not cancel a master build.
+  group: visicutr-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
@@ -25,7 +29,7 @@ env:
 
 jobs:
   advisories:
-    name: Advisories
+    name: Dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -34,15 +38,17 @@ jobs:
         with:
           persist-credentials: false
 
-      # Schwachstellen-Meldungen der RustSec-Datenbank für Cargo.lock
-      # (Einstellungen in deny.toml).
-      - name: Check RustSec advisories
+      # Schwachstellen (RustSec), Lizenzen und Herkunft der Abhängigkeiten
+      # aus Cargo.lock (Einstellungen in deny.toml).
+      - name: Check advisories, licenses and sources
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
-          command: check advisories
+          command: check advisories licenses sources
 
   build:
     name: ${{ matrix.target }}
+    # The weekly run only checks the dependencies.
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -112,7 +118,9 @@ jobs:
             lto=true
           elif [[ "$PUBLISHING_REF" == true ]]; then
             version=$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-            if ! gh release view "v$version" >/dev/null 2>&1; then
+            # Kein Release oder nur ein Entwurf eines abgebrochenen Laufs.
+            draft=$(gh release view "v$version" --json isDraft -q .isDraft 2>/dev/null || echo none)
+            if [[ "$draft" != false ]]; then
               lto=true
             fi
           fi
@@ -123,7 +131,7 @@ jobs:
           fi
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: ${{ matrix.target }}
           cache-on-failure: true
@@ -140,20 +148,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test Rust core and portable application
-        env:
-          LTO: ${{ steps.lto.outputs.lto }}
         run: |
-          # Ohne LTO laufen die Tests im Release-Profil: der folgende
-          # Release-Build verwendet dieselben kompilierten Abhängigkeiten,
-          # ein eigener Debug-Build entfällt. Mit LTO (Veröffentlichung)
-          # wie bisher im Debug-Profil, sonst würde jedes Testprogramm mit
-          # LTO gelinkt.
-          if [[ "$LTO" == true ]]; then
-            # Die Paritätsvarianten laufen sonst nur im Release-Profil.
-            VISICUTR_PARITY_VARIANTS=1 cargo test --locked --all-targets
-          else
-            cargo test --locked --release --all-targets
-          fi
+          # Die Tests laufen immer im Release-Profil, ohne LTO: Im
+          # Debug-Profil brauchten die Paritätsvarianten auf Linux über
+          # 40 Minuten (Release 1.0.4). Ohne LTO verwendet der folgende
+          # Release-Build dieselben kompilierten Abhängigkeiten; mit LTO
+          # (Veröffentlichung) baut er das Programm danach neu.
+          CARGO_PROFILE_RELEASE_LTO=false cargo test --locked --release --all-targets
 
       - name: Build portable desktop application
         run: cargo build --locked --release --bins
@@ -269,7 +270,9 @@ jobs:
             # same version only build artifacts.
             tag="v$version"
             publish=true
-            if gh release view "$tag" >/dev/null 2>&1; then
+            # Ein Entwurf (abgebrochener Lauf) wird fertig veröffentlicht.
+            draft=$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo none)
+            if [[ "$draft" == false ]]; then
               publish=false
               echo "::notice::Release $tag existiert bereits. Für ein neues Release die Version in Cargo.toml erhöhen."
             fi
@@ -332,12 +335,21 @@ jobs:
             prerelease=true
             latest=false
           fi
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft 2>/dev/null || echo none)
+          if [[ "$draft" == none ]]; then
             target=()
             if [[ "$REF_TYPE" == tag ]]; then target=(--verify-tag); else target=(--target "$COMMIT"); fi
             gh release create "$RELEASE_TAG" "${target[@]}" --draft \
               --title "VisiCutR $VERSION" --notes-file RELEASE_NOTES.md
+            draft=true
           fi
-          gh release upload "$RELEASE_TAG" VisiCutR-* SHA256SUMS.txt --clobber
+          if [[ "$draft" == true ]]; then
+            # Nur ein Entwurf darf Dateien eines abgebrochenen Laufs ersetzen.
+            gh release upload "$RELEASE_TAG" VisiCutR-* SHA256SUMS.txt --clobber
+          else
+            # Veröffentlichte Dateien werden nie überschrieben: Ist eine
+            # schon vorhanden, scheitert das Hochladen.
+            gh release upload "$RELEASE_TAG" VisiCutR-* SHA256SUMS.txt
+          fi
           gh release edit "$RELEASE_TAG" --draft=false --prerelease="$prerelease" --latest="$latest" \
             --title "VisiCutR $VERSION" --notes-file RELEASE_NOTES.md

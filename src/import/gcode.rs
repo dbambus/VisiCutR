@@ -126,10 +126,14 @@ impl Converter {
         // Non-modal commands of this line: dwell (G4) and set position (G92).
         let mut dwell = false;
         let mut set_position = false;
+        // Offsets (G10), homing (G28, G30) and machine coordinates (G53):
+        // their coordinates are no cut of the drawing.
+        let mut no_cut = None;
         for (letter, value) in words(line, number, &mut self.warnings) {
             match letter {
                 'G' => match (value * 10.0).round() as i64 {
                     40 => dwell = true,
+                    code @ (100 | 280 | 281 | 300 | 301 | 530) => no_cut = Some(code),
                     920 => set_position = true,
                     0 | 10 | 20 | 30 => self.mode = (value.round()) as u8,
                     200 => self.unit_mm = INCH_MM,
@@ -150,6 +154,22 @@ impl Converter {
         }
         // `G4 X2` waits two seconds; it is no move.
         if dwell {
+            return;
+        }
+        if let Some(code) = no_cut {
+            if x.is_some() || y.is_some() {
+                self.pen = false;
+                let code = if code % 10 == 0 {
+                    format!("G{}", code / 10)
+                } else {
+                    format!("G{}.{}", code / 10, code % 10)
+                };
+                self.warn(tr!(
+                    "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen",
+                    number = number,
+                    code = code
+                ));
+            }
             return;
         }
         if set_position {
@@ -440,6 +460,28 @@ mod tests {
         let result = contours("G1 X10 Y0\nG92 X0 Y0\nG1 X5 Y0\n", (0.0, 0.0));
         assert_eq!(result.len(), 2, "{result:?}");
         assert_points(&result[1], &[[0.0, 0.0], [5.0, 0.0]]);
+    }
+
+    #[test]
+    fn homing_and_offsets_are_no_cuts() {
+        // Two lines, then homing: no third line back to the origin.
+        let gcode = "G1 X10 Y0\nG1 X10 Y10\nG28 X0 Y0\n";
+        let result = contours(gcode, (0.0, 0.0));
+        assert_eq!(result.len(), 1, "{result:?}");
+        assert_points(&result[0], &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+        let warnings = convert(gcode).ok().unwrap().warnings;
+        assert!(warnings.iter().any(|w| w.contains("G28")), "{warnings:?}");
+        for line in [
+            "G10 L20 P1 X5 Y5",
+            "G30 X5 Y5",
+            "G53 G1 X5 Y5",
+            "G28.1 X5 Y5",
+        ] {
+            let gcode = format!("G1 X10 Y0\n{line}\n");
+            let result = contours(&gcode, (0.0, 0.0));
+            assert_eq!(result.len(), 1, "{line}: {result:?}");
+            assert_points(&result[0], &[[0.0, 0.0], [10.0, 0.0]]);
+        }
     }
 
     #[test]

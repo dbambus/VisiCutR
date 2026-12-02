@@ -32,9 +32,10 @@ let modal = form::dialog(ctx, egui::Id::new("name"), form::ACCENT, |ui| {
 
 | Baustein | Was er festlegt |
 |---|---|
-| `form::dialog` | Popup-Rahmen außen, innen Rahmen in der Farbe, Radius 7, Rand 18 × 14, Breite `DIALOG_WIDTH` (460) |
+| `form::dialog` | Popup-Rahmen außen, innen Rahmen in der Farbe, Radius 7, Rand 18 × 14, Breite `DIALOG_WIDTH` (460); mit der Maus verschiebbar (Fläche und Text, nicht die Knöpfe), bleibt im Fenster, öffnet wieder mittig |
 | `form::dialog_title` | Titel zentriert in `form::bold(20.0)`; mit `true` davor „⚠“ in der Farbe |
 | `form::dialog_text` | Text zentriert |
+| `form::dialog_recommendation` | „Empfohlen: …“ zentriert in Fettschrift; nur wenn eine Wahl klar die bessere ist, und dann die Hauptaktion |
 | `form::dialog_buttons` | Knopfzeile mittig, Abstand darüber |
 | `form::secondary_button` | Knopf in der Höhe des Hauptknopfs (28 pt) |
 | `form::primary_button` | Hauptaktion, orange |
@@ -47,7 +48,9 @@ Regeln:
   verloren geht, überschrieben oder abgeschnitten wird. Nicht bei
   Angeboten (FabLab-Einstellungen), Fortschritt (Lesen) und Senden (✈).
 - **Knöpfe:** von links nach rechts Abbrechen/Ablehnen/Später, weitere
-  Wahl, **Hauptaktion ganz rechts**. Genau ein `primary_button`; ein
+  Wahl, **Hauptaktion ganz rechts**. Ist das Abbrechen selbst die
+  Empfehlung (`dialog_recommendation`), ist „Abbrechen“ der Hauptknopf
+  rechts und die andere Wahl heißt „Trotzdem …“. Genau ein `primary_button`; ein
   Hinweis hat nur „OK“. Knöpfe sagen, was passiert („Auf Bauraum
   skalieren“), nicht „Ja“/„Nein“.
 - **Text:** kurze Sätze, Maße mit Einheit („800 × 800 mm“). Listen
@@ -77,7 +80,12 @@ Regeln:
 - Rot (`200, 40, 40`): Der Auftrag lässt sich so nicht senden.
 - Orange (`BANNER_WARNING`): Senden geht, aber mit Rückfrage oder
   Einschränkung.
-- Höchstens ein Banner; der rote hat Vorrang.
+- Höchstens ein Banner; der rote hat Vorrang. Mehrere Hinweise derselben
+  Farbe stehen als Zeilen im selben Banner.
+- Auf der Arbeitsfläche passt die Schraffur zur Farbe: rot, was über das
+  Bett hinausragt und abgeschnitten wird; orange, was auf dem Bett liegt,
+  aber nicht gelasert wird (Rand einer Gravur für den Zeilenversatz).
+  Schmale Flächen werden mindestens 6 Punkte breit gezeichnet.
 
 ## Texte
 

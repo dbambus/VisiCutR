@@ -3943,6 +3943,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winresource",
  "zip",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]

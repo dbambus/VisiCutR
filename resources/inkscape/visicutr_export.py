@@ -245,7 +245,7 @@ def main(argv):
     if visicutr is None:
         sys.stderr.write(
             "VisiCutR nicht gefunden. Bitte die Erweiterung aus VisiCutR heraus neu "
-            "installieren (Einstellungen → Allgemein) oder VISICUTR_BIN setzen.\n"
+            "installieren (Einstellungen → Software-Add-ins) oder VISICUTR_BIN setzen.\n"
         )
         return 1
     # Bleibt liegen: VisiCutR liest die Datei beim Öffnen und erneut beim Neuladen.

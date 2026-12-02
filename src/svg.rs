@@ -59,28 +59,56 @@ pub const MAX_NESTING: usize = 256;
 /// elements inside an entity escape the count above, and many references to
 /// a large entity are not caught by roxmltree's own limits.
 pub fn check_nesting(text: &str) -> Result<(), SvgError> {
-    check_entities(text)?;
-    if nesting_depth(text) > MAX_NESTING {
+    let body_start = check_entities(text)?;
+    // Counted after the internal subset, which is read strictly above: a
+    // quote in a comment there must not hide the elements (audit 1.0.3, M6).
+    if nesting_depth(&text[body_start..]) > MAX_NESTING {
         return Err(SvgError::TooDeep);
     }
     Ok(())
 }
+
+/// End of a DOCTYPE with internal subset (after its `]>`), read as strictly
+/// as [`check_nesting`] does; `None` without one or when it is refused.
+pub fn doctype_end(text: &str) -> Option<usize> {
+    entity_declarations(text).ok().flatten().map(|(_, end)| end)
+}
+
+/// Most entities an internal subset may declare (Illustrator declares about
+/// a dozen namespace URIs).
+const MAX_ENTITIES: usize = 256;
 
 /// Most text all entity references of a document may expand to.
 pub const MAX_ENTITY_EXPANSION: usize = 20 * 1024 * 1024;
 
 /// Internal entities of the DOCTYPE may hold text (Illustrator declares
 /// namespace URIs this way) but no markup, no parameter entities, and all
-/// references together expand to at most [`MAX_ENTITY_EXPANSION`].
-fn check_entities(text: &str) -> Result<(), SvgError> {
+/// references together expand to at most [`MAX_ENTITY_EXPANSION`]. Returns
+/// where the document after the DOCTYPE's internal subset starts (0
+/// without one).
+fn check_entities(text: &str) -> Result<usize, SvgError> {
     let Some((entities, body_start)) = entity_declarations(text)? else {
-        return Ok(());
+        return Ok(0);
     };
     if entities.is_empty() {
-        return Ok(());
+        return Ok(body_start);
     }
-    // Expanded length of each entity; references nest at most 8 deep.
-    fn expanded(name: &str, entities: &[(&str, &str)], depth: usize) -> Result<usize, SvgError> {
+    if entities.len() > MAX_ENTITIES {
+        return Err(SvgError::Entities);
+    }
+    // Expanded length of each entity, each computed once (audit 1.0.3, M7:
+    // without the table the work grew with the product of the levels);
+    // references nest at most 8 deep.
+    type Lengths<'a> = std::collections::HashMap<&'a str, usize>;
+    fn expanded<'a>(
+        name: &'a str,
+        entities: &[(&'a str, &'a str)],
+        known: &mut Lengths<'a>,
+        depth: usize,
+    ) -> Result<usize, SvgError> {
+        if let Some(length) = known.get(name) {
+            return Ok(*length);
+        }
         let Some((_, value)) = entities.iter().find(|(n, _)| *n == name) else {
             return Ok(0);
         };
@@ -89,28 +117,30 @@ fn check_entities(text: &str) -> Result<(), SvgError> {
         }
         let mut total = value.len();
         for reference in references(value) {
-            let inner = expanded(reference, entities, depth + 1)?;
+            let inner = expanded(reference, entities, known, depth + 1)?;
             total = total
                 .checked_add(inner)
                 .filter(|t| *t <= MAX_ENTITY_EXPANSION)
                 .ok_or(SvgError::Entities)?;
         }
+        known.insert(name, total);
         Ok(total)
     }
-    let mut lengths = Vec::with_capacity(entities.len());
+    let mut known = Lengths::new();
     for (name, _) in &entities {
-        lengths.push((*name, expanded(name, &entities, 0)?));
+        expanded(name, &entities, &mut known, 0)?;
     }
+    let lengths = known;
     let mut total = 0usize;
     for reference in references(&text[body_start..]) {
-        if let Some((_, length)) = lengths.iter().find(|(n, _)| *n == reference) {
+        if let Some(length) = lengths.get(reference) {
             total = total
                 .checked_add(*length)
                 .filter(|t| *t <= MAX_ENTITY_EXPANSION)
                 .ok_or(SvgError::Entities)?;
         }
     }
-    Ok(())
+    Ok(body_start)
 }
 
 /// Names of general entity references (`&name;`, not `&#…;`) in `text`.
@@ -150,54 +180,66 @@ fn entity_declarations(text: &str) -> Result<Option<(Vec<(&str, &str)>, usize)>,
         i += 1;
     }
     i += 1;
+    // Strict: only white space, comments and internal general entities with
+    // a literal value, each read the way roxmltree reads it. Anything else
+    // (`<!ELEMENT`, `<!ATTLIST`, processing instructions …) is refused: a
+    // reader that skips it differently than roxmltree can be led to miss
+    // entities or elements (audit 1.0.3, M6: a single `'` in a comment).
     let mut entities = Vec::new();
-    // End of a declaration: the '>' outside quotes.
-    let declaration_end = |from: usize| {
-        let mut quote = None;
-        for (offset, c) in bytes[from..].iter().enumerate() {
-            match (quote, c) {
-                (None, b'"' | b'\'') => quote = Some(*c),
-                (Some(q), c) if *c == q => quote = None,
-                (None, b'>') => return from + offset + 1,
-                _ => {}
-            }
+    let skip_space = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
         }
-        bytes.len()
+        at
     };
-    while i < bytes.len() {
+    loop {
+        i = skip_space(i);
         let rest = &text[i..];
-        if rest.starts_with(']') {
-            return Ok(Some((entities, declaration_end(i))));
-        } else if rest.starts_with("<!--") {
-            i = rest.find("-->").map_or(bytes.len(), |p| i + p + 3);
-        } else if let Some(declaration) = rest.strip_prefix("<!ENTITY") {
-            let end = declaration_end(i);
-            let declaration = declaration.trim_start();
-            if declaration.starts_with('%') {
+        if rest.is_empty() {
+            return Err(SvgError::Entities);
+        } else if rest.starts_with(']') {
+            let close = skip_space(i + 1);
+            if bytes.get(close) != Some(&b'>') {
                 return Err(SvgError::Entities);
             }
-            let name_end = declaration
-                .find(char::is_whitespace)
-                .unwrap_or(declaration.len());
-            let name = &declaration[..name_end];
-            let value = declaration[name_end..].trim_start();
-            if let Some(q) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-                let close = value[1..].find(q).ok_or(SvgError::Entities)?;
-                let value = &value[1..1 + close];
-                // `&#60;` turns into markup when the entity is declared.
-                if value.contains('<') || value.contains('%') || value.contains("&#") {
-                    return Err(SvgError::Entities);
-                }
-                entities.push((name, value));
+            return Ok(Some((entities, close + 1)));
+        } else if let Some(comment) = rest.strip_prefix("<!--") {
+            i += 4 + comment.find("-->").ok_or(SvgError::Entities)? + 3;
+        } else if rest.starts_with("<!ENTITY") {
+            let at = i + 8;
+            let name_start = skip_space(at);
+            if name_start == at || bytes.get(name_start) == Some(&b'%') {
+                return Err(SvgError::Entities);
             }
-            i = end;
-        } else if rest.starts_with('<') {
-            i = declaration_end(i);
+            let name_len = text[name_start..]
+                .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                .ok_or(SvgError::Entities)?;
+            let name = &text[name_start..name_start + name_len];
+            let value_start = skip_space(name_start + name_len);
+            let q = *bytes.get(value_start).ok_or(SvgError::Entities)?;
+            // A literal value only; external entities (SYSTEM, PUBLIC) are
+            // not loaded anyway.
+            if !matches!(q, b'"' | b'\'') || name_start + name_len == value_start {
+                return Err(SvgError::Entities);
+            }
+            let close = text[value_start + 1..]
+                .find(q as char)
+                .ok_or(SvgError::Entities)?;
+            let value = &text[value_start + 1..value_start + 1 + close];
+            // `&#60;` turns into markup when the entity is declared.
+            if value.contains('<') || value.contains('%') || value.contains("&#") {
+                return Err(SvgError::Entities);
+            }
+            let end = skip_space(value_start + 1 + close + 1);
+            if bytes.get(end) != Some(&b'>') {
+                return Err(SvgError::Entities);
+            }
+            entities.push((name, value));
+            i = end + 1;
         } else {
-            i += rest.chars().next().map_or(1, char::len_utf8);
+            return Err(SvgError::Entities);
         }
     }
-    Ok(Some((entities, bytes.len())))
 }
 
 /// Where the DOCTYPE starts: in the prolog, after the byte order mark, the
@@ -480,23 +522,47 @@ pub fn options() -> usvg::Options<'static> {
 /// 100 000 × 100 000 pixels asked for 40 GB and ended the application.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
-/// usvg's `data:` resolver with limits: raster images up to
-/// [`MAX_IMAGE_PIXELS`], SVG images unpacked to at most 20 MB and checked
+/// Largest GIF resvg draws: its decoder stops at 50 MB of RGBA pixels.
+pub const MAX_GIF_PIXELS: u64 = 12_500_000;
+
+/// Format of a raster image resvg will draw, if it stays within
+/// [`MAX_IMAGE_PIXELS`] ([`MAX_GIF_PIXELS`] for GIF); `None` otherwise.
+pub fn drawable_raster(data: &[u8]) -> Option<imagesize::ImageType> {
+    use imagesize::ImageType;
+    let size = imagesize::blob_size(data).ok()?;
+    let pixels = (size.width as u64).checked_mul(size.height as u64)?;
+    let kind = imagesize::image_type(data).ok()?;
+    let limit = match kind {
+        ImageType::Jpeg => {
+            // imagesize reads the first frame header it meets, resvg's
+            // decoder may read another one: check the size it decodes.
+            if jpeg_size(data)? != (size.width, size.height) {
+                return None;
+            }
+            MAX_IMAGE_PIXELS
+        }
+        ImageType::Gif => MAX_GIF_PIXELS,
+        ImageType::Png | ImageType::Webp => MAX_IMAGE_PIXELS,
+        _ => return None,
+    };
+    (pixels <= limit).then_some(kind)
+}
+
+/// usvg's `data:` resolver with limits: raster images as in
+/// [`drawable_raster`], SVG images unpacked to at most 20 MB and checked
 /// like any other drawing (usvg would unpack gzip without limit and parse
 /// the inner document unchecked).
 fn resolve_data(mime: &str, data: std::sync::Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
+    use imagesize::ImageType;
     use usvg::ImageKind;
     let raster = |data: std::sync::Arc<Vec<u8>>| {
-        let size = imagesize::blob_size(&data).ok()?;
-        let pixels = (size.width as u64).checked_mul(size.height as u64)?;
-        let kind = match imagesize::image_type(&data).ok()? {
-            imagesize::ImageType::Jpeg => ImageKind::JPEG(data),
-            imagesize::ImageType::Png => ImageKind::PNG(data),
-            imagesize::ImageType::Gif => ImageKind::GIF(data),
-            imagesize::ImageType::Webp => ImageKind::WEBP(data),
+        Some(match drawable_raster(&data)? {
+            ImageType::Jpeg => ImageKind::JPEG(data),
+            ImageType::Png => ImageKind::PNG(data),
+            ImageType::Gif => ImageKind::GIF(data),
+            ImageType::Webp => ImageKind::WEBP(data),
             _ => return None,
-        };
-        (pixels <= MAX_IMAGE_PIXELS).then_some(kind)
+        })
     };
     match mime {
         "image/jpg" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" => raster(data),
@@ -504,6 +570,14 @@ fn resolve_data(mime: &str, data: std::sync::Arc<Vec<u8>>) -> Option<usvg::Image
         "text/plain" => raster(data.clone()).or_else(|| sub_svg(&data)),
         _ => None,
     }
+}
+
+/// Width and height of a JPEG as resvg's decoder (zune-jpeg) reads them.
+fn jpeg_size(data: &[u8]) -> Option<(usize, usize)> {
+    let mut decoder = zune_jpeg::JpegDecoder::new(data);
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    Some((usize::from(info.width), usize::from(info.height)))
 }
 
 /// An SVG image inside a drawing, without images of its own (like usvg).
@@ -566,11 +640,17 @@ pub fn content_fraction(source: &str) -> [f32; 4] {
     fraction
 }
 
-fn measure_content(source: &str) -> Option<[f32; 4]> {
+/// The checks before every parse of a drawing: at most 20 MB, nesting and
+/// entities within limits ([`check_nesting`]).
+pub fn check_before_parsing(source: &str) -> Result<(), SvgError> {
     if source.len() > 20 * 1024 * 1024 {
-        return None;
+        return Err(SvgError::TooLarge);
     }
-    check_nesting(source).ok()?;
+    check_nesting(source)
+}
+
+fn measure_content(source: &str) -> Option<[f32; 4]> {
+    check_before_parsing(source).ok()?;
     let tree = usvg::Tree::from_str(source, &options()).ok()?;
     let size = tree.size();
     if !tree.root().has_children() {
@@ -588,16 +668,14 @@ fn measure_content(source: &str) -> Option<[f32; 4]> {
 
 /// Original size of the drawing in mm (before any scaling of the part).
 pub fn natural_size_mm(source: &str) -> Option<[f32; 2]> {
+    check_before_parsing(source).ok()?;
     let tree = usvg::Tree::from_str(source, &options()).ok()?;
     let (w, h) = document_size_mm(source, tree.size());
     (w > 0.0 && h > 0.0).then_some([w, h])
 }
 
 pub fn render(source: &str) -> Result<Preview, SvgError> {
-    if source.len() > 20 * 1024 * 1024 {
-        return Err(SvgError::TooLarge);
-    }
-    check_nesting(source)?;
+    check_before_parsing(source)?;
     let tree = usvg::Tree::from_str(source, &options()).map_err(SvgError::Unreadable)?;
     let size = tree.size();
     let scale = (1600.0 / size.width().max(size.height())).min(2.0);
@@ -712,6 +790,66 @@ mod tests {
     }
 
     #[test]
+    fn internal_subset_is_read_like_roxmltree() {
+        // Audit 1.0.3, M6: one quote in a comment, an element declaration
+        // or a processing instruction made the pre-check blind.
+        let deep = |subset: &str| {
+            format!(
+                "<!DOCTYPE svg [{subset}]><svg xmlns=\"http://www.w3.org/2000/svg\">{}{}</svg>",
+                "<g>".repeat(300),
+                "</g>".repeat(300)
+            )
+        };
+        assert!(matches!(
+            super::check_nesting(&deep("<!-- ' -->")),
+            Err(super::SvgError::TooDeep)
+        ));
+        for subset in ["<!ELEMENT a '>", "<?x '?>", "<!ATTLIST svg a CDATA '>'>"] {
+            assert!(
+                matches!(
+                    super::check_nesting(&deep(subset)),
+                    Err(super::SvgError::Entities)
+                ),
+                "{subset}"
+            );
+        }
+        // An entity hidden between two element declarations.
+        let hidden =
+            "<!DOCTYPE svg [<!ELEMENT a '><!ENTITY b \"<g/>\"><!ELEMENT c '>]><svg>&b;</svg>";
+        assert!(super::check_nesting(hidden).is_err());
+        // Illustrator's namespace entities and comments still pass.
+        let illustrator = "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x.dtd\" [\n  <!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n  <!-- it's fine -->\n  <!ENTITY ns_x 'http://ns.adobe.com/x/'>\n]>\n<svg xmlns=\"&ns_svg;\"><g/></svg>";
+        assert!(super::check_nesting(illustrator).is_ok());
+        let end = super::doctype_end(illustrator).unwrap();
+        assert!(illustrator[end..].trim_start().starts_with("<svg"));
+        // Whatever passes is what roxmltree reads.
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        assert!(roxmltree::Document::parse_with_options(illustrator, options).is_ok());
+    }
+
+    #[test]
+    fn many_entities_are_checked_quickly() {
+        // Audit 1.0.3, M7: three levels and 300 entities on the third took
+        // 9.5 s; each length is now computed once.
+        let mut subset = String::from("<!ENTITY a \"xxxxxxxxxx\">");
+        subset.push_str("<!ENTITY b \"&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;\">");
+        subset.push_str("<!ENTITY c \"&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;\">");
+        for n in 0..240 {
+            subset.push_str(&format!("<!ENTITY e{n} \"&c;&c;\">"));
+        }
+        let svg = format!("<!DOCTYPE svg [{subset}]><svg/>");
+        let started = std::time::Instant::now();
+        assert!(super::check_nesting(&svg).is_ok());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // More than 256 declarations are refused.
+        let many: String = (0..300).map(|n| format!("<!ENTITY e{n} \"x\">")).collect();
+        assert!(super::check_nesting(&format!("<!DOCTYPE svg [{many}]><svg/>")).is_err());
+    }
+
+    #[test]
     fn doctype_only_in_the_prolog() {
         assert_eq!(
             super::doctype_start("<!-- <!DOCTYPE x> --> <!DOCTYPE y>"),
@@ -719,6 +857,51 @@ mod tests {
         );
         assert_eq!(super::doctype_start("<svg/><!DOCTYPE x>"), None);
         assert_eq!(super::doctype_start("<!-- unclosed <!DOCTYPE x>"), None);
+    }
+
+    #[test]
+    fn every_parse_is_checked_first() {
+        let deep = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm">{}{}</svg>"#,
+            "<g>".repeat(100_000),
+            "</g>".repeat(100_000)
+        );
+        assert!(super::check_before_parsing(&deep).is_err());
+        assert_eq!(super::natural_size_mm(&deep), None);
+        let flat = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"/>"#;
+        assert!(super::natural_size_mm(flat).is_some());
+    }
+
+    #[test]
+    fn jpeg_size_is_read_like_the_decoder() {
+        // A real 64 × 64 JPEG.
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(64, 64, image::Rgb([0, 0, 0]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        let data = |bytes: Vec<u8>| std::sync::Arc::new(bytes);
+        assert!(super::resolve_data("image/jpeg", data(jpeg.clone())).is_some());
+        // After the start, `FF FF FE FF FF` is a comment of 65 535 bytes for the
+        // decoder (FF FF is padding) but a block of 0xFEFF bytes for
+        // imagesize, which then lands on a 1 × 1 frame header inside the comment.
+        let mut forged = jpeg[..2].to_vec();
+        forged.extend([0xFF, 0xFF, 0xFE, 0xFF, 0xFF]);
+        let mut comment = vec![0u8; 65_533];
+        let fake = [
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+        ];
+        // imagesize jumps to byte 6 + 0xFEFF - 2; the comment starts at byte 7.
+        let at = 6 + 0xFEFF - 2 - 7;
+        comment[at..at + fake.len()].copy_from_slice(&fake);
+        forged.extend(comment);
+        forged.extend(&jpeg[2..]);
+        let read = imagesize::blob_size(&forged).unwrap();
+        assert_eq!((read.width, read.height), (1, 1));
+        assert_eq!(super::jpeg_size(&forged), Some((64, 64)));
+        assert!(super::resolve_data("image/jpeg", data(forged)).is_none());
     }
 
     #[test]

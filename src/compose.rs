@@ -21,6 +21,7 @@ use std::fmt::Write;
 #[derive(Debug)]
 pub enum ComposeError {
     NotText,
+    TextPartGone,
     SignSize,
     SignBorder,
     SignHoles,
@@ -71,6 +72,7 @@ impl std::fmt::Display for ComposeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = match self {
             Self::NotText => tr("Das gewählte Teil ist kein Text"),
+            Self::TextPartGone => tr("Das bearbeitete Textteil gibt es nicht mehr"),
             Self::SignSize => tr("Schild braucht Breite und Höhe"),
             Self::SignBorder => tr("Rahmenabstand ist zu groß für das Schild"),
             Self::SignHoles => tr("Ein Schild hat 0, 2 oder 4 Löcher"),
@@ -904,12 +906,48 @@ pub fn transform(
             None => turned,
         }
     };
+    // Der Maßstab zur Originalgröße bleibt: Die neue Zeichnung bekommt die
+    // gedrehte Originalgröße als Dokumentgröße, nicht die jetzige.
+    if let Some([nw, nh]) = svg::natural_size_mm(&project.svg) {
+        let (fx, fy) = (w / f64::from(nw), h / f64::from(nh));
+        let (rx, ry) = if sin == 0.0 {
+            (fx, fy)
+        } else if cos == 0.0 {
+            (fy, fx)
+        } else {
+            // Schräg gedreht mischt sich ungleichmäßiges Skalieren: das Mittel.
+            let mean = (fx * fy).sqrt();
+            (mean, mean)
+        };
+        if rx.is_finite() && ry.is_finite() && rx > 0.0 && ry > 0.0 {
+            result.svg = with_document_size(
+                &result.svg,
+                f64::from(result.width_mm) / rx,
+                f64::from(result.height_mm) / ry,
+            );
+        }
+    }
     // Ein Text bleibt bearbeitbar und merkt sich, wie er liegt.
     result.part_text = project
         .part_text
         .as_ref()
         .map(|text| text.turned(rotate, flip_horizontal, flip_vertical));
     Ok(result)
+}
+
+/// Sets `width` and `height` (mm) of the root element of a document from
+/// [`with_document`]; the view box, and so the drawing, stays.
+fn with_document_size(svg: &str, width_mm: f64, height_mm: f64) -> String {
+    let root_end = svg.find('>').unwrap_or(svg.len());
+    let mut out = svg.to_owned();
+    for (name, value) in [(" height=\"", height_mm), (" width=\"", width_mm)] {
+        if let Some(start) = out[..root_end].find(name).map(|i| i + name.len())
+            && let Some(len) = out[start..root_end].find('"')
+        {
+            out.replace_range(start..start + len, &format!("{}mm", num(value)));
+        }
+    }
+    out
 }
 
 /// Bounding box including strokes of a document from [`with_document`]
@@ -1343,6 +1381,7 @@ pub fn add_part(
     source: &str,
     steps: Vec<crate::project::JobStep>,
 ) -> Result<(Project, Vec<String>), ComposeError> {
+    svg::check_before_parsing(source)?;
     let tree = usvg::Tree::from_str(source, &svg::options()).map_err(svg::SvgError::Unreadable)?;
     let (w, h) = (
         tree.size().width() as f64 * 25.4 / 96.0,
@@ -1382,6 +1421,7 @@ pub fn add_part(
         source_file: None,
         parametric: None,
         text: None,
+        clip_to_bed: false,
     });
     Ok((result, notes))
 }
@@ -3049,6 +3089,32 @@ mod tests {
             transform(&project, 360.0, false, false).unwrap().svg,
             project.svg
         );
+    }
+
+    #[test]
+    fn turning_and_mirroring_keep_the_scale_to_the_original() {
+        let scale = |p: &Project| {
+            let [w, h] = svg::natural_size_mm(&p.svg).unwrap();
+            (
+                (p.width_mm / w * 100.0).round(),
+                (p.height_mm / h * 100.0).round(),
+            )
+        };
+        let mut project = demo();
+        assert_eq!(scale(&project), (100.0, 100.0));
+        // Uniformly 200 %: still 200 % after turning or mirroring.
+        project.width_mm *= 2.0;
+        project.height_mm *= 2.0;
+        for (deg, flip) in [(90.0, false), (180.0, false), (0.0, true), (30.0, false)] {
+            let turned = transform(&project, deg, flip, false).unwrap();
+            assert_eq!(scale(&turned), (200.0, 200.0), "{deg}° {flip}");
+        }
+        // 200 % wide, 100 % high: a quarter turn swaps the axes.
+        project.height_mm /= 2.0;
+        let turned = transform(&project, 90.0, false, false).unwrap();
+        assert_eq!(scale(&turned), (100.0, 200.0));
+        let back = transform(&turned, -90.0, false, false).unwrap();
+        assert_eq!(scale(&back), (200.0, 100.0));
     }
 
     #[test]

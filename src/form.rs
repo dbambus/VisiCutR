@@ -2,7 +2,7 @@
 //! orange Akzente, Abschnitte als Karten mit Überschrift, Zeilen mit
 //! Bezeichnung links und Bedienelement rechts, segmentierte Auswahl.
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
 
 /// Akzentfarbe (gedecktes Orange, dunkel genug für weiße Schrift).
 pub const ACCENT: Color32 = Color32::from_rgb(192, 98, 30);
@@ -568,6 +568,24 @@ pub fn page_heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
 }
 
+fn tool_windows_lock_id() -> egui::Id {
+    egui::Id::new("tool_windows_locked")
+}
+
+/// Sperrt die Werkzeugfenster, solange im Hauptfenster ein Dialog offen ist.
+/// Sie sind eigene Fenster des Betriebssystems; die Sperre eines Modals gilt
+/// in egui nur je Fenster. Sonst änderte etwa „Einfügen“ im Textfenster das
+/// Projekt, während die Sende-Bestätigung noch den alten Auftrag zeigt
+/// (Audit 1.0.3, M3).
+pub fn lock_tool_windows(ctx: &egui::Context, locked: bool) {
+    ctx.data_mut(|d| d.insert_temp(tool_windows_lock_id(), locked));
+}
+
+fn tool_windows_locked(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(tool_windows_lock_id()))
+        .unwrap_or(false)
+}
+
 /// Zusatzfenster als eigenes Fenster des Betriebssystems, unabhängig vom
 /// Hauptfenster verschiebbar (auch auf einen anderen Bildschirm). Die Höhe
 /// folgt dem Inhalt; ohne Unterstützung für eigene Fenster erscheint es
@@ -581,9 +599,19 @@ pub fn tool_window(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let viewport = egui::ViewportId::from_hash_of(("tool_window", &id));
+    let locked = tool_windows_locked(ctx);
     let mut add = Some(add);
     let mut run = move |ui: &mut egui::Ui| {
         if let Some(add) = add.take() {
+            if locked {
+                ui.label(
+                    RichText::new(visicut_core::i18n::tr(
+                        "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist",
+                    ))
+                    .color(Color32::from_rgb(180, 75, 40)),
+                );
+                ui.disable();
+            }
             add(ui);
         }
     };
@@ -644,18 +672,59 @@ pub fn dialog<R>(
     color: Color32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::ModalResponse<R> {
+    // Verschiebbar: Versatz zur Mitte und das Bild, in dem der Dialog
+    // zuletzt zu sehen war. Ein neu geöffneter Dialog steht wieder mittig.
+    let state_id = id.with("dialog_offset");
+    let pass = ctx.cumulative_pass_nr();
+    let (offset, last_rect) = ctx
+        .data(|d| d.get_temp::<(Vec2, u64, egui::Rect)>(state_id))
+        .filter(|(_, last, _)| *last + 1 >= pass)
+        .map_or((Vec2::ZERO, None), |(offset, _, rect)| (offset, Some(rect)));
+    let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, offset);
     let outer = egui::Frame::popup(&ctx.style()).inner_margin(5.0);
-    egui::Modal::new(id).frame(outer).show(ctx, |ui| {
-        egui::Frame::new()
-            .stroke(Stroke::new(2.0, color))
-            .corner_radius(7.0)
-            .inner_margin(egui::Margin::symmetric(18, 14))
-            .show(ui, |ui| {
-                ui.set_width(DIALOG_WIDTH);
-                add(ui)
-            })
-            .inner
-    })
+    let modal = egui::Modal::new(id)
+        .area(area)
+        .frame(outer)
+        .show(ctx, |ui| {
+            // Vor dem Inhalt angemeldet (Lage aus dem letzten Bild), damit Knöpfe
+            // darüber liegen und ihre Klicks behalten; gezogen wird auf freier
+            // Fläche und auf Text, der dafür nicht markierbar ist.
+            let drag =
+                last_rect.map(|rect| ui.interact(rect, id.with("dialog_drag"), Sense::drag()));
+            ui.style_mut().interaction.selectable_labels = false;
+            let shown = egui::Frame::new()
+                .stroke(Stroke::new(2.0, color))
+                .corner_radius(7.0)
+                .inner_margin(egui::Margin::symmetric(18, 14))
+                .show(ui, |ui| {
+                    ui.set_width(DIALOG_WIDTH);
+                    add(ui)
+                });
+            let delta = match drag {
+                Some(drag) if drag.dragged() => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    drag.drag_delta()
+                }
+                _ => Vec2::ZERO,
+            };
+            (shown.inner, delta)
+        });
+    let (inner, delta) = modal.inner;
+    // Ganz im Fenster halten.
+    let screen = ctx.content_rect();
+    let rect = modal.response.rect;
+    let room = ((screen.size() - rect.size()) / 2.0).max(Vec2::ZERO);
+    let moved = (offset + delta).clamp(-room, room);
+    // Die Lage im nächsten Bild, für die Zieh-Fläche.
+    let next = rect.translate(moved - offset);
+    ctx.data_mut(|d| d.insert_temp(state_id, (moved, pass, next)));
+    egui::ModalResponse {
+        response: modal.response,
+        backdrop_response: modal.backdrop_response,
+        inner,
+        is_top_modal: modal.is_top_modal,
+        any_popup_open: modal.any_popup_open,
+    }
 }
 
 /// Zentrierter Titel in Fettschrift; mit `warning` davor ein „⚠“ in
@@ -687,6 +756,19 @@ pub fn dialog_text(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
     ui.vertical_centered(|ui| ui.label(text));
 }
 
+/// Empfehlung im Dialog: „Empfohlen: …“ zentriert in Fettschrift, mit
+/// etwas Abstand zum Text darüber. `text` ohne „Empfohlen:“.
+pub fn dialog_recommendation(ui: &mut egui::Ui, text: &str) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    ui.add_space(4.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new(format!("{} {text}", visicut_core::i18n::tr("Empfohlen:")))
+                .font(bold(size)),
+        )
+    });
+}
+
 /// Knopf neben dem Hauptknopf, gleich hoch wie [`primary_button`].
 pub fn secondary_button(title: &str) -> egui::Button<'static> {
     egui::Button::new(title.to_owned()).min_size(Vec2::new(0.0, 28.0))
@@ -712,4 +794,87 @@ pub fn dialog_buttons<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R
         result
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect};
+
+    /// One frame with `events`; returns the dialog rect and whether the
+    /// button was clicked.
+    fn frame(ctx: &egui::Context, events: Vec<Event>) -> (Rect, bool, Rect) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut result = (Rect::NOTHING, false, Rect::NOTHING);
+        let _ = ctx.run(input, |ctx| {
+            let modal = dialog(ctx, egui::Id::new("test"), ACCENT, |ui| {
+                dialog_title(ui, "Titel", true, ACCENT);
+                dialog_text(ui, "Ein Text, an dem man den Dialog greifen kann.");
+                dialog_buttons(ui, |ui| ui.add(primary_button("OK")))
+            });
+            result = (modal.response.rect, modal.inner.clicked(), modal.inner.rect);
+        });
+        result
+    }
+
+    fn pointer(pos: Pos2, pressed: Option<bool>) -> Vec<Event> {
+        let mut events = vec![Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        events
+    }
+
+    #[test]
+    fn dialogs_can_be_dragged_and_buttons_still_click() {
+        let ctx = egui::Context::default();
+        apply_fonts(&ctx);
+        apply_style(&ctx);
+        let mut rect = Rect::NOTHING;
+        for _ in 0..3 {
+            rect = frame(&ctx, Vec::new()).0;
+        }
+        assert!((rect.center().x - 600.0).abs() < 1.0, "{rect:?}");
+        // Grab the text, drag 150 × 80 points.
+        let start = Pos2::new(rect.center().x, rect.top() + 70.0);
+        frame(&ctx, pointer(start, Some(true)));
+        for step in 1..=10 {
+            let pos = start + Vec2::new(15.0, 8.0) * step as f32;
+            frame(&ctx, pointer(pos, None));
+        }
+        let end = start + Vec2::new(150.0, 80.0);
+        frame(&ctx, pointer(end, Some(false)));
+        let moved = frame(&ctx, Vec::new()).0;
+        let shift = moved.center() - rect.center();
+        assert!((shift - Vec2::new(150.0, 80.0)).length() < 2.0, "{shift:?}");
+        // Dragged far beyond the window: stays inside.
+        frame(&ctx, pointer(end, Some(true)));
+        frame(&ctx, pointer(Pos2::new(5000.0, -5000.0), None));
+        frame(&ctx, pointer(Pos2::new(5000.0, -5000.0), Some(false)));
+        let clamped = frame(&ctx, Vec::new()).0;
+        assert!(
+            clamped.right() <= 1200.5 && clamped.top() >= -0.5,
+            "{clamped:?}"
+        );
+        // The button below still takes a click.
+        let button = frame(&ctx, Vec::new()).2.center();
+        frame(&ctx, pointer(button, None));
+        frame(&ctx, pointer(button, Some(true)));
+        let (_, clicked, _) = frame(&ctx, pointer(button, Some(false)));
+        assert!(clicked);
+        // Closed for a frame, opened again: back in the middle.
+        let _ = ctx.run(RawInput::default(), |_| {});
+        let _ = ctx.run(RawInput::default(), |_| {});
+        let reopened = frame(&ctx, Vec::new()).0;
+        assert!((reopened.center().x - 600.0).abs() < 1.0, "{reopened:?}");
+    }
 }

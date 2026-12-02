@@ -197,11 +197,16 @@ fn capture(options: &Options, timing: Timing) -> Result<Vec<u8>, String> {
         .spawn()
         .map_err(|e| format!("{}: {e}", options.command[0]))?;
     let stop = |child: &mut std::process::Child| {
+        // The group has the command's process id. Directly, not with the
+        // `kill` program: how that reads a negative id differs between
+        // systems, and a wrong reading would stop other processes.
         #[cfg(unix)]
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{}", child.id())])
-            .stderr(Stdio::null())
-            .status();
+        if let Ok(group) = libc::pid_t::try_from(child.id())
+            && group > 1
+        {
+            // SAFETY: only sends a signal to the command's own group.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
         let _ = child.kill();
         let _ = child.wait();
     };

@@ -60,8 +60,10 @@ zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL"] }
 
-# Linux: Speichergrenze des Skript-Hilfsprozesses (src/import/plf/script.rs).
-[target.'cfg(target_os = "linux")'.dependencies]
+# Linux: Speichergrenze des Skript-Hilfsprozesses (src/import/worker.rs);
+# Unix: Prozessgruppe eines hängenden Aufnahmebefehls beenden
+# (src/bin/visicutr-cameraserver.rs).
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # Windows: Dateitypen im Benutzerzweig der Registry zuordnen (src/file_types.rs).

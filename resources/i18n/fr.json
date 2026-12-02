@@ -1107,5 +1107,8 @@
   "Abbrechen und das Motiv weiter nach innen schieben.": "Annuler et déplacer le motif vers l'intérieur.",
   "Trotzdem weiter": "Continuer quand même",
   "Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden": "Le projet a été modifié depuis la préparation ; veuillez renvoyer",
-  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Verrouillé tant qu’une question est ouverte dans la fenêtre principale"
+  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Verrouillé tant qu’une question est ouverte dans la fenêtre principale",
+  "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "L’image a plus de {pixels} mégapixels et ne serait pas dessinée ; veuillez la réduire",
+  "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "L’image est endommagée ou a plus de 64 mégapixels (GIF : 12,5) et ne serait pas dessinée",
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "Ligne G-code {number} : {code} n’est pas un mouvement de coupe et est ignoré"
 }

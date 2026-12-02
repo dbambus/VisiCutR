@@ -43,6 +43,7 @@ pub enum ImportError {
     ImageDecode(image::ImageError),
     ImageEncode(image::ImageError),
     ImageTooLarge,
+    ImageTooManyPixels,
 
     GcodeTooLarge,
     GcodeEmpty,
@@ -174,6 +175,10 @@ impl fmt::Display for ImportError {
             Self::ImageDamaged => image_damaged().to_string(),
             Self::ImageDecode(error) => format!("{}: {error}", image_damaged()),
             Self::ImageEncode(error) => error.to_string(),
+            Self::ImageTooManyPixels => tr!(
+                "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern",
+                pixels = crate::svg::MAX_IMAGE_PIXELS / 1_000_000
+            ),
             Self::ImageTooLarge => tr!(
                 "Bild ist eingebettet größer als {size} MB; bitte verkleinern oder stärker komprimieren",
                 size = crate::svg_import::MAX_SVG_BYTES / (1024 * 1024)

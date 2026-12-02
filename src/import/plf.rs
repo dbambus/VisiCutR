@@ -436,11 +436,16 @@ fn sanitize(name: &str) -> String {
     let device = matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || (stem.len() == 4
-        && stem
-            .get(..3)
-            .is_some_and(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
-        && stem.as_bytes()[3].is_ascii_digit());
+    ) || {
+        // COM0–COM9 and LPT0–LPT9, also with a superscript ¹, ² or ³.
+        let mut chars = stem.chars();
+        let prefix: String = chars.by_ref().take(3).collect();
+        (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+            && chars
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+            && chars.next().is_none()
+    };
     if cleaned.is_empty() {
         "teil".into()
     } else if device {
@@ -1460,6 +1465,9 @@ mod tests {
         assert_eq!(sanitize("lpt9.tar.svg"), "_lpt9.tar.svg");
         assert_eq!(sanitize("bild. . "), "bild");
         assert_eq!(sanitize("COM10.svg"), "COM10.svg");
+        assert_eq!(sanitize("COM¹.svg"), "_COM¹.svg");
+        assert_eq!(sanitize("lpt³"), "_lpt³");
+        assert_eq!(sanitize("COM¹0.svg"), "COM¹0.svg");
         assert_eq!(sanitize("éé.svg"), "éé.svg");
     }
 }

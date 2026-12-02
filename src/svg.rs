@@ -522,31 +522,47 @@ pub fn options() -> usvg::Options<'static> {
 /// 100 000 × 100 000 pixels asked for 40 GB and ended the application.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
-/// usvg's `data:` resolver with limits: raster images up to
-/// [`MAX_IMAGE_PIXELS`], SVG images unpacked to at most 20 MB and checked
+/// Largest GIF resvg draws: its decoder stops at 50 MB of RGBA pixels.
+pub const MAX_GIF_PIXELS: u64 = 12_500_000;
+
+/// Format of a raster image resvg will draw, if it stays within
+/// [`MAX_IMAGE_PIXELS`] ([`MAX_GIF_PIXELS`] for GIF); `None` otherwise.
+pub fn drawable_raster(data: &[u8]) -> Option<imagesize::ImageType> {
+    use imagesize::ImageType;
+    let size = imagesize::blob_size(data).ok()?;
+    let pixels = (size.width as u64).checked_mul(size.height as u64)?;
+    let kind = imagesize::image_type(data).ok()?;
+    let limit = match kind {
+        ImageType::Jpeg => {
+            // imagesize reads the first frame header it meets, resvg's
+            // decoder may read another one: check the size it decodes.
+            if jpeg_size(data)? != (size.width, size.height) {
+                return None;
+            }
+            MAX_IMAGE_PIXELS
+        }
+        ImageType::Gif => MAX_GIF_PIXELS,
+        ImageType::Png | ImageType::Webp => MAX_IMAGE_PIXELS,
+        _ => return None,
+    };
+    (pixels <= limit).then_some(kind)
+}
+
+/// usvg's `data:` resolver with limits: raster images as in
+/// [`drawable_raster`], SVG images unpacked to at most 20 MB and checked
 /// like any other drawing (usvg would unpack gzip without limit and parse
 /// the inner document unchecked).
 fn resolve_data(mime: &str, data: std::sync::Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
+    use imagesize::ImageType;
     use usvg::ImageKind;
     let raster = |data: std::sync::Arc<Vec<u8>>| {
-        let size = imagesize::blob_size(&data).ok()?;
-        let pixels = (size.width as u64).checked_mul(size.height as u64)?;
-        let kind = match imagesize::image_type(&data).ok()? {
-            imagesize::ImageType::Jpeg => {
-                // imagesize reads the first frame header it meets, resvg's
-                // decoder may read another one: check the size it decodes.
-                let (w, h) = jpeg_size(&data)?;
-                if (w, h) != (size.width, size.height) {
-                    return None;
-                }
-                ImageKind::JPEG(data)
-            }
-            imagesize::ImageType::Png => ImageKind::PNG(data),
-            imagesize::ImageType::Gif => ImageKind::GIF(data),
-            imagesize::ImageType::Webp => ImageKind::WEBP(data),
+        Some(match drawable_raster(&data)? {
+            ImageType::Jpeg => ImageKind::JPEG(data),
+            ImageType::Png => ImageKind::PNG(data),
+            ImageType::Gif => ImageKind::GIF(data),
+            ImageType::Webp => ImageKind::WEBP(data),
             _ => return None,
-        };
-        (pixels <= MAX_IMAGE_PIXELS).then_some(kind)
+        })
     };
     match mime {
         "image/jpg" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" => raster(data),
@@ -624,11 +640,17 @@ pub fn content_fraction(source: &str) -> [f32; 4] {
     fraction
 }
 
-fn measure_content(source: &str) -> Option<[f32; 4]> {
+/// The checks before every parse of a drawing: at most 20 MB, nesting and
+/// entities within limits ([`check_nesting`]).
+pub fn check_before_parsing(source: &str) -> Result<(), SvgError> {
     if source.len() > 20 * 1024 * 1024 {
-        return None;
+        return Err(SvgError::TooLarge);
     }
-    check_nesting(source).ok()?;
+    check_nesting(source)
+}
+
+fn measure_content(source: &str) -> Option<[f32; 4]> {
+    check_before_parsing(source).ok()?;
     let tree = usvg::Tree::from_str(source, &options()).ok()?;
     let size = tree.size();
     if !tree.root().has_children() {
@@ -646,16 +668,14 @@ fn measure_content(source: &str) -> Option<[f32; 4]> {
 
 /// Original size of the drawing in mm (before any scaling of the part).
 pub fn natural_size_mm(source: &str) -> Option<[f32; 2]> {
+    check_before_parsing(source).ok()?;
     let tree = usvg::Tree::from_str(source, &options()).ok()?;
     let (w, h) = document_size_mm(source, tree.size());
     (w > 0.0 && h > 0.0).then_some([w, h])
 }
 
 pub fn render(source: &str) -> Result<Preview, SvgError> {
-    if source.len() > 20 * 1024 * 1024 {
-        return Err(SvgError::TooLarge);
-    }
-    check_nesting(source)?;
+    check_before_parsing(source)?;
     let tree = usvg::Tree::from_str(source, &options()).map_err(SvgError::Unreadable)?;
     let size = tree.size();
     let scale = (1600.0 / size.width().max(size.height())).min(2.0);
@@ -837,6 +857,19 @@ mod tests {
         );
         assert_eq!(super::doctype_start("<svg/><!DOCTYPE x>"), None);
         assert_eq!(super::doctype_start("<!-- unclosed <!DOCTYPE x>"), None);
+    }
+
+    #[test]
+    fn every_parse_is_checked_first() {
+        let deep = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm">{}{}</svg>"#,
+            "<g>".repeat(100_000),
+            "</g>".repeat(100_000)
+        );
+        assert!(super::check_before_parsing(&deep).is_err());
+        assert_eq!(super::natural_size_mm(&deep), None);
+        let flat = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"/>"#;
+        assert!(super::natural_size_mm(flat).is_some());
     }
 
     #[test]

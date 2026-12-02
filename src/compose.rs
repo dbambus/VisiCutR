@@ -1343,6 +1343,7 @@ pub fn add_part(
     source: &str,
     steps: Vec<crate::project::JobStep>,
 ) -> Result<(Project, Vec<String>), ComposeError> {
+    svg::check_before_parsing(source)?;
     let tree = usvg::Tree::from_str(source, &svg::options()).map_err(svg::SvgError::Unreadable)?;
     let (w, h) = (
         tree.size().width() as f64 * 25.4 / 96.0,

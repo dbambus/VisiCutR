@@ -34,6 +34,14 @@ fn from_bytes(data: Vec<u8>) -> Result<Imported, ImportError> {
     let mut decoder = ImageReader::with_format(Cursor::new(&data), format)
         .into_decoder()
         .map_err(ImportError::ImageDecode)?;
+    // Larger images would decode here but never be drawn: an empty part.
+    let (w, h) = decoder.dimensions();
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > crate::svg::MAX_IMAGE_PIXELS {
+        return Err(ImportError::ImageTooManyPixels);
+    }
+    // resvg draws GIF only up to a smaller size; larger ones become PNG.
+    let big_gif = format == ImageFormat::Gif && pixels > crate::svg::MAX_GIF_PIXELS;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let exif = decoder.exif_metadata().ok().flatten();
     let mut image = DynamicImage::from_decoder(decoder).map_err(ImportError::ImageDecode)?;
@@ -52,7 +60,7 @@ fn from_bytes(data: Vec<u8>) -> Result<Imported, ImportError> {
     // PNG, JPEG, GIF and WebP, so everything else is re-encoded.
     let (mime, bytes) = match format {
         ImageFormat::Png | ImageFormat::Gif | ImageFormat::Jpeg
-            if orientation == Orientation::NoTransforms && !cmyk =>
+            if orientation == Orientation::NoTransforms && !cmyk && !big_gif =>
         {
             let mime = match format {
                 ImageFormat::Png => "image/png",
@@ -434,6 +442,21 @@ mod tests {
         let rotated = [&jpeg[..2], &app1, &jpeg[2..]].concat();
         let imported = from_bytes(rotated).unwrap();
         assert!(imported.svg.contains(r#"viewBox="0 0 20 40""#));
+    }
+
+    #[test]
+    fn images_too_large_to_draw_are_rejected() {
+        // A small PNG whose header states 10 000 × 10 000 pixels.
+        let mut png = encoded(checker(2, 2), ImageFormat::Png);
+        png[16..20].copy_from_slice(&10_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&10_000u32.to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        let Err(error) = from_bytes(png) else {
+            panic!("image too large to draw was accepted");
+        };
+        assert!(matches!(error, ImportError::ImageTooManyPixels), "{error}");
     }
 
     #[test]

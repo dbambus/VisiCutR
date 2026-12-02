@@ -28,6 +28,7 @@ pub enum SvgImportError {
     FileTooLarge,
     Svg(crate::svg::SvgError),
     ImageTooLarge,
+    TooManyPixels,
     UnsupportedImageFormat,
 }
 
@@ -38,6 +39,9 @@ impl fmt::Display for SvgImportError {
             Self::FileTooLarge => f.write_str(tr("Datei ist größer als 25 MB")),
             Self::Svg(error) => write!(f, "{error}"),
             Self::ImageTooLarge => f.write_str(tr("Die Datei ist größer als 10 MB")),
+            Self::TooManyPixels => f.write_str(tr(
+                "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet",
+            )),
             Self::UnsupportedImageFormat => f.write_str(tr(
                 "Format wird nicht unterstützt (nur PNG, JPEG, GIF, WebP oder SVG)",
             )),
@@ -536,6 +540,9 @@ fn data_uri(path: &Path) -> Result<String, SvgImportError> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svgz"));
     let mime = mime_type(&data, svgz).ok_or(SvgImportError::UnsupportedImageFormat)?;
+    if mime != "image/svg+xml" && crate::svg::drawable_raster(&data).is_none() {
+        return Err(SvgImportError::TooManyPixels);
+    }
     Ok(format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(&data)

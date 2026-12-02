@@ -77,6 +77,10 @@ fn convert(data: Vec<u8>) -> Result<Imported, ImportError> {
         return Err(ImportError::NotPdf);
     }
     match Job::pdf(&data).run(super::worker::PDF_TIME_LIMIT)? {
+        // The helper process's drawing is checked like any other.
+        Output::Drawn { svg, .. } if crate::svg::check_before_parsing(&svg).is_err() => {
+            Err(ImportError::PdfDamaged)
+        }
         Output::Drawn { svg, warnings } => Ok(Imported {
             svg,
             warnings,

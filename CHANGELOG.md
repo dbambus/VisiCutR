@@ -71,6 +71,16 @@ Testbetrieb.
   - SVG-Dateien: Die Entity-Prüfung liest die DTD wie der Parser und
     bleibt auch bei vielen Entities schnell. Die Bildgrenze gilt auch für
     JPEG-Dateien mit irreführendem Kopf.
+  - Rasterbilder über 64 Megapixel werden beim Import mit einer Meldung
+    abgelehnt, statt ein leeres Teil zu ergeben; verknüpfte Bilder, die
+    nicht gezeichnet würden, werden mit Hinweis nicht eingebettet. Große
+    GIF-Dateien werden als PNG übernommen.
+  - G-Code: `G10`, `G28`, `G30` und `G53` mit Koordinaten ergeben keine
+    Schnittlinie mehr, sondern einen Hinweis.
+  - Auch die Größe einer Zeichnung, ein neues Teil und die SVG aus dem
+    PDF-Import werden vor dem Lesen geprüft.
+  - Windows: Dateinamen wie `COM¹` oder `LPT²` aus PLF-Archiven gelten
+    als Gerätenamen.
 
 ## 1.0.3 – 24.11.2026
 

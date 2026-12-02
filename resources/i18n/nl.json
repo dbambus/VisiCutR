@@ -1107,5 +1107,8 @@
   "Abbrechen und das Motiv weiter nach innen schieben.": "Annuleren en het ontwerp verder naar binnen schuiven.",
   "Trotzdem weiter": "Toch doorgaan",
   "Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden": "Het project is sinds de voorbereiding gewijzigd; verstuur opnieuw",
-  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Vergrendeld zolang in het hoofdvenster een vraag open staat"
+  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Vergrendeld zolang in het hoofdvenster een vraag open staat",
+  "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "Afbeelding heeft meer dan {pixels} megapixel en zou niet getekend worden; maak haar kleiner",
+  "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "De afbeelding is beschadigd of heeft meer dan 64 megapixel (GIF: 12,5) en zou niet getekend worden",
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "G-code-regel {number}: {code} is geen snijbeweging en wordt overgeslagen"
 }

@@ -1107,5 +1107,8 @@
   "Abbrechen und das Motiv weiter nach innen schieben.": "Cancel and move the design further inside.",
   "Trotzdem weiter": "Continue anyway",
   "Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden": "The project changed since it was prepared; please send again",
-  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Locked while a question is open in the main window"
+  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Locked while a question is open in the main window",
+  "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "Image has more than {pixels} megapixels and would not be drawn; please make it smaller",
+  "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "The image is damaged or has more than 64 megapixels (GIF: 12.5) and would not be drawn",
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "G-code line {number}: {code} is not a cutting move and is skipped"
 }

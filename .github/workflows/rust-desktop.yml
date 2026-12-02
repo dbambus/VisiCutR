@@ -149,14 +149,32 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Test Rust core and portable application
+      # Die Tests laufen immer im Release-Profil, ohne LTO: Im Debug-Profil
+      # brauchten die Paritätsvarianten auf Linux über 40 Minuten (Release
+      # 1.0.4). Ohne LTO verwendet der folgende Release-Build dieselben
+      # kompilierten Abhängigkeiten; mit LTO (Veröffentlichung) baut er das
+      # Programm danach neu. Übersetzen und Ausführen sind getrennt und haben
+      # eigene Zeitgrenzen, damit ein hängender Schritt sein Log behält; auf
+      # Linux zeigt eine Zeile je Minute den freien Speicher.
+      - name: Compile tests
+        timeout-minutes: 30
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
         run: |
-          # Die Tests laufen immer im Release-Profil, ohne LTO: Im
-          # Debug-Profil brauchten die Paritätsvarianten auf Linux über
-          # 40 Minuten (Release 1.0.4). Ohne LTO verwendet der folgende
-          # Release-Build dieselben kompilierten Abhängigkeiten; mit LTO
-          # (Veröffentlichung) baut er das Programm danach neu.
-          CARGO_PROFILE_RELEASE_LTO=false cargo test --locked --release --all-targets
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            (while sleep 60; do echo "Speicher: $(free -m | awk '/Mem:/{print $3 " MB belegt, " $7 " MB frei"}'), größter Prozess: $(ps -eo rss=,comm= --sort=-rss | head -1)"; done) &
+          fi
+          cargo test --locked --release --all-targets --no-run
+
+      - name: Test Rust core and portable application
+        timeout-minutes: 15
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            (while sleep 60; do echo "Speicher: $(free -m | awk '/Mem:/{print $3 " MB belegt, " $7 " MB frei"}'), größter Prozess: $(ps -eo rss=,comm= --sort=-rss | head -1)"; done) &
+          fi
+          cargo test --locked --release --all-targets
 
       - name: Build portable desktop application
         env:

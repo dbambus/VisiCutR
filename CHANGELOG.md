@@ -81,6 +81,20 @@ Testbetrieb.
     PDF-Import werden vor dem Lesen geprüft.
   - Windows: Dateinamen wie `COM¹` oder `LPT²` aus PLF-Archiven gelten
     als Gerätenamen.
+  - `--execute` sendet nicht mehr, wenn das Öffnen abgebrochen wurde
+    (auch beim Lesen und bei „Zeichnung größer als die Zeichenfläche“)
+    oder eine der Dateien nicht gelesen werden konnte. Ein wartendes
+    Senden oder Exportieren entfällt, wenn ein anderes Projekt geöffnet
+    wird.
+  - Die Felder unter „Skalieren“ ändern die Größe nicht mehr schon beim
+    Aufklappen.
+  - „FAU wiederherstellen“ fragt vorher nach.
+  - „Text bearbeiten“ trifft auch nach dem Löschen eines Teils das
+    richtige Textteil.
+  - Der Export übernimmt eben getippte Maschinenwerte wie das Senden.
+  - Ein Anfasser ändert nach dem Wechsel des Teils nicht das neue; ein
+    begonnenes Umbenennen endet beim Öffnen eines anderen Projekts; eine
+    gehaltene Pfeiltaste ergibt einen Widerrufen-Schritt.
 
 ## 1.0.3 – 24.11.2026
 

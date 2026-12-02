@@ -893,6 +893,9 @@ struct CanvasView {
     show_grid: bool,
     /// Ziehen an einem Anfasser des gewählten Teils.
     handle_drag: Option<HandleDrag>,
+    /// Das Teil, an dessen Anfasser gezogen wird: Wird inzwischen ein
+    /// anderes gewählt, endet das Ziehen, statt das neue zu ändern.
+    handle_part: Option<ProjectIdentity>,
 }
 
 /// Arbeiten in anderen Threads und Prozessen und ihre noch offenen Ergebnisse.
@@ -1072,6 +1075,7 @@ impl VisiCutR {
                 all_outlines: None,
                 outlines_pending: None,
                 handle_drag: None,
+                handle_part: None,
             },
             copied: None,
             sendable: false,
@@ -1431,12 +1435,19 @@ impl VisiCutR {
         self.save_settings();
     }
 
-    /// Fehler und Warnungen: Statuszeile und ein Hinweisdialog.
-    fn report(&mut self, message: String) {
-        // Nach einem Fehler (etwa beim Öffnen) nicht das falsche Projekt senden.
+    /// `--execute` entfällt: Das Öffnen wurde abgebrochen oder ist nicht
+    /// vollständig gelungen, gesendet würde das alte oder ein unvollständiges
+    /// Projekt.
+    fn cancel_execute(&mut self) {
         if let Some(options) = &mut self.background.launch_options {
             options.execute = false;
         }
+    }
+
+    /// Fehler und Warnungen: Statuszeile und ein Hinweisdialog.
+    fn report(&mut self, message: String) {
+        // Nach einem Fehler (etwa beim Öffnen) nicht das falsche Projekt senden.
+        self.cancel_execute();
         self.messages.status = message.lines().next().unwrap_or_default().to_owned();
         self.messages.alert = Some(match self.messages.alert.take() {
             Some(previous) if previous != message => format!("{previous}\n\n{message}"),
@@ -1556,8 +1567,12 @@ impl VisiCutR {
 
     /// Ein anderes Projekt ersetzt das bisherige: dessen Stände dürfen nicht
     /// mehr zurückkommen, sonst sicherte ⌘S sie unter dem neuen Dateinamen.
+    /// Auch ein wartendes Senden oder Exportieren und ein begonnenes
+    /// Umbenennen galten dem alten Projekt.
     fn forget_history(&mut self) {
         self.history.clear();
+        self.background.after_preview = None;
+        self.file.name_draft = None;
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -2044,6 +2059,10 @@ impl VisiCutR {
                     notes.extend(more);
                     self.apply_composed(ctx, project, Vec::new());
                     let added = self.project.part_count().saturating_sub(before);
+                    if added < rest.len() {
+                        // Eine Datei fehlt: nicht das unvollständige Projekt senden.
+                        self.cancel_execute();
+                    }
                     if added > 0 {
                         self.messages.status = tr!(
                             "{count} Datei(en) als Teile hinzugefügt · Widerrufen macht es rückgängig",
@@ -2051,8 +2070,14 @@ impl VisiCutR {
                         );
                     }
                 }
-                Err(e) => notes.push(e.to_string()),
+                Err(e) => {
+                    self.cancel_execute();
+                    notes.push(e.to_string());
+                }
             }
+        }
+        if !projects.is_empty() {
+            self.cancel_execute();
         }
         if !notes.is_empty() {
             self.messages.alert = Some(notes.join("\n"));
@@ -2471,7 +2496,19 @@ impl VisiCutR {
     fn begin_frame_geometry(&mut self, ctx: &egui::Context) {
         // Eine Geste endet, wenn keine Taste gedrückt ist und kein Feld den
         // Fokus hat; die nächste Änderung bekommt dann einen eigenen Schritt.
-        let idle = !ctx.input(|i| i.pointer.any_down()) && ctx.memory(|m| m.focused().is_none());
+        // Eine gehaltene Pfeiltaste ist eine Geste, nicht ein Schritt je Wiederholung.
+        let arrow = |i: &egui::InputState| {
+            [
+                Key::ArrowLeft,
+                Key::ArrowRight,
+                Key::ArrowUp,
+                Key::ArrowDown,
+            ]
+            .into_iter()
+            .any(|key| i.key_down(key))
+        };
+        let idle = !ctx.input(|i| i.pointer.any_down() || arrow(i))
+            && ctx.memory(|m| m.focused().is_none());
         if idle {
             self.gesture.open = false;
         }
@@ -2630,6 +2667,9 @@ impl VisiCutR {
         if !self.sendable {
             return;
         }
+        // Eben getippte Maschinenwerte gelten wie beim Senden.
+        self.devices
+            .commit_draft(&mut self.project, &mut self.messages.status);
         let Some(prepared) = self.prepared_or_start(ctx, Command::Export) else {
             return;
         };
@@ -3879,6 +3919,10 @@ impl VisiCutR {
                             // kumulativ.
                             .update_while_editing(false)
                             .range(0.1..=10000.0)
+                            // Einen Maßstab außerhalb nicht schon beim
+                            // Aufklappen auf den Bereich klemmen (und so die
+                            // Größe ändern).
+                            .clamp_existing_to_range(false)
                             .fixed_decimals(2)
                     }
                     let hover = tr("Faktor eingeben; Enter skaliert");
@@ -3903,6 +3947,7 @@ impl VisiCutR {
                         egui::DragValue::new(value)
                             .speed(0.1)
                             .range(0.1..=10000.0)
+                            .clamp_existing_to_range(false)
                             .fixed_decimals(2)
                     }
                     let changed_w = ui.add_sized([field_w, height], size(&mut w)).changed();
@@ -4979,8 +5024,17 @@ impl VisiCutR {
         texture: egui::TextureId,
         clicked: &mut Option<Command>,
     ) {
+        let part = project_identity(&self.project);
+        if self.canvas.handle_drag.is_some() && self.canvas.handle_part != Some(part) {
+            self.canvas.handle_drag = None;
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         self.resize_handles(ui, motif, view, shift);
+        if self.canvas.handle_drag.is_none() {
+            self.canvas.handle_part = None;
+        } else if self.canvas.handle_part.is_none() {
+            self.canvas.handle_part = Some(part);
+        }
         // Drehanfasser über der Mitte, bei wenig Platz darunter.
         let above = motif.top() - 22.0 >= view.rect.top();
         let (edge, knob) = if above {
@@ -4995,6 +5049,11 @@ impl VisiCutR {
             )
         };
         self.rotate_handle(ui, motif, knob, shift, clicked);
+        if self.canvas.handle_drag.is_none() {
+            self.canvas.handle_part = None;
+        } else if self.canvas.handle_part.is_none() {
+            self.canvas.handle_part = Some(part);
+        }
         let painter = ui.painter();
         painter.line_segment([edge, knob], HANDLE_STROKE);
         painter.circle(knob, 4.5, Color32::WHITE, HANDLE_STROKE);
@@ -5412,7 +5471,7 @@ impl VisiCutR {
                 }
                 self.fit_policy = None;
             }
-            None if cancel || modal.should_close() => {}
+            None if cancel || modal.should_close() => self.cancel_execute(),
             None => self.pending.import = Some(pending),
         }
     }
@@ -5706,6 +5765,7 @@ impl VisiCutR {
         });
         if cancel {
             self.background.reading = None;
+            self.cancel_execute();
             self.messages.status = tr("Lesen der Dateien abgebrochen").into();
         }
     }

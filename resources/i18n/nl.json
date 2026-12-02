@@ -1110,5 +1110,10 @@
   "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Vergrendeld zolang in het hoofdvenster een vraag open staat",
   "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "Afbeelding heeft meer dan {pixels} megapixel en zou niet getekend worden; maak haar kleiner",
   "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "De afbeelding is beschadigd of heeft meer dan 64 megapixel (GIF: 12,5) en zou niet getekend worden",
-  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "G-code-regel {number}: {code} is geen snijbeweging en wordt overgeslagen"
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "G-code-regel {number}: {code} is geen snijbeweging en wordt overgeslagen",
+  "Das bearbeitete Textteil gibt es nicht mehr": "Het bewerkte tekstdeel bestaat niet meer",
+  "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "De eigen materiaalbibliotheek wordt vervangen door de FAU-standaard. De opgeslagen eigen bibliotheek blijft als materials.json.bak in de instellingenmap bewaard.",
+  "FAU-Materialbibliothek wiederherstellen?": "FAU-materiaalbibliotheek herstellen?",
+  "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Niet-opgeslagen wijzigingen in de bibliotheek gaan verloren.",
+  "Wiederherstellen": "Herstellen"
 }

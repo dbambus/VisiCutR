@@ -1110,5 +1110,10 @@
   "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Verrouillé tant qu’une question est ouverte dans la fenêtre principale",
   "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "L’image a plus de {pixels} mégapixels et ne serait pas dessinée ; veuillez la réduire",
   "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "L’image est endommagée ou a plus de 64 mégapixels (GIF : 12,5) et ne serait pas dessinée",
-  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "Ligne G-code {number} : {code} n’est pas un mouvement de coupe et est ignoré"
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "Ligne G-code {number} : {code} n’est pas un mouvement de coupe et est ignoré",
+  "Das bearbeitete Textteil gibt es nicht mehr": "La partie texte modifiée n’existe plus",
+  "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "Votre bibliothèque de matériaux est remplacée par celle de la FAU. La vôtre, enregistrée, est conservée sous materials.json.bak dans le dossier des paramètres.",
+  "FAU-Materialbibliothek wiederherstellen?": "Restaurer la bibliothèque de matériaux FAU ?",
+  "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Les modifications non enregistrées de la bibliothèque seront perdues.",
+  "Wiederherstellen": "Restaurer"
 }

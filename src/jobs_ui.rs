@@ -2368,6 +2368,7 @@ impl JobUi {
                 Err(e) => e.to_string(),
             };
         }
+        let asking = egui::Id::new("restore_fau_library");
         if ui
             .add_enabled(self.custom, egui::Button::new(tr("FAU wiederherstellen")))
             .on_hover_text(tr(
@@ -2375,15 +2376,60 @@ impl JobUi {
             ))
             .clicked()
         {
-            match Library::reset(&device::config_dir()) {
-                Ok(library) => {
-                    *draft = library.materials.clone();
-                    *selected = 0;
-                    self.library = library;
-                    self.custom = false;
-                    *status = tr("FAU-Materialbibliothek wiederhergestellt; die eigene liegt als materials.json.bak im Einstellungsordner").into();
+            ui.data_mut(|d| d.insert_temp(asking, true));
+        }
+        // Ersetzt die eigene Bibliothek: erst nachfragen.
+        if ui.data(|d| d.get_temp::<bool>(asking)).is_some() {
+            let unsaved = *draft != self.library.materials;
+            let mut answer = None;
+            let modal = crate::form::dialog(ui.ctx(), asking, crate::form::ACCENT, |ui| {
+                crate::form::dialog_title(
+                    ui,
+                    tr("FAU-Materialbibliothek wiederherstellen?"),
+                    true,
+                    crate::form::ACCENT,
+                );
+                crate::form::dialog_text(
+                    ui,
+                    tr(
+                        "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.",
+                    ),
+                );
+                if unsaved {
+                    crate::form::dialog_text(
+                        ui,
+                        tr("Ungesicherte Änderungen an der Bibliothek gehen verloren."),
+                    );
                 }
-                Err(e) => *status = e.to_string(),
+                crate::form::dialog_buttons(ui, |ui| {
+                    if ui
+                        .add(crate::form::secondary_button(tr("Abbrechen")))
+                        .clicked()
+                    {
+                        answer = Some(false);
+                    }
+                    if ui
+                        .add(crate::form::primary_button(tr("Wiederherstellen")))
+                        .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                });
+            });
+            if answer.is_some() || modal.should_close() {
+                ui.data_mut(|d| d.remove::<bool>(asking));
+            }
+            if answer == Some(true) {
+                match Library::reset(&device::config_dir()) {
+                    Ok(library) => {
+                        *draft = library.materials.clone();
+                        *selected = 0;
+                        self.library = library;
+                        self.custom = false;
+                        *status = tr("FAU-Materialbibliothek wiederhergestellt; die eigene liegt als materials.json.bak im Einstellungsordner").into();
+                    }
+                    Err(e) => *status = e.to_string(),
+                }
             }
         }
         ui.weak(self.library_origin());

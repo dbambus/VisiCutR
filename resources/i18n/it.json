@@ -1110,5 +1110,10 @@
   "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Bloccato finché nella finestra principale è aperta una domanda",
   "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "L’immagine ha più di {pixels} megapixel e non verrebbe disegnata; ridurla",
   "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "L’immagine è danneggiata o ha più di 64 megapixel (GIF: 12,5) e non verrebbe disegnata",
-  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "Riga G-code {number}: {code} non è un movimento di taglio e viene saltato"
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "Riga G-code {number}: {code} non è un movimento di taglio e viene saltato",
+  "Das bearbeitete Textteil gibt es nicht mehr": "La parte di testo modificata non esiste più",
+  "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "La propria libreria dei materiali viene sostituita da quella predefinita FAU. Quella salvata resta come materials.json.bak nella cartella delle impostazioni.",
+  "FAU-Materialbibliothek wiederherstellen?": "Ripristinare la libreria dei materiali FAU?",
+  "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Le modifiche non salvate alla libreria andranno perse.",
+  "Wiederherstellen": "Ripristina"
 }

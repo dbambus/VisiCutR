@@ -21,6 +21,7 @@ use std::fmt::Write;
 #[derive(Debug)]
 pub enum ComposeError {
     NotText,
+    TextPartGone,
     SignSize,
     SignBorder,
     SignHoles,
@@ -71,6 +72,7 @@ impl std::fmt::Display for ComposeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = match self {
             Self::NotText => tr("Das gewählte Teil ist kein Text"),
+            Self::TextPartGone => tr("Das bearbeitete Textteil gibt es nicht mehr"),
             Self::SignSize => tr("Schild braucht Breite und Höhe"),
             Self::SignBorder => tr("Rahmenabstand ist zu groß für das Schild"),
             Self::SignHoles => tr("Ein Schild hat 0, 2 oder 4 Löcher"),

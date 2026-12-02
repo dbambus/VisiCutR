@@ -1110,5 +1110,10 @@
   "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Locked while a question is open in the main window",
   "Bild hat mehr als {pixels} Megapixel und würde nicht gezeichnet; bitte verkleinern": "Image has more than {pixels} megapixels and would not be drawn; please make it smaller",
   "Das Bild ist beschädigt oder hat mehr als 64 Megapixel (GIF: 12,5) und würde nicht gezeichnet": "The image is damaged or has more than 64 megapixels (GIF: 12.5) and would not be drawn",
-  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "G-code line {number}: {code} is not a cutting move and is skipped"
+  "G-Code-Zeile {number}: {code} ist keine Schnittbewegung und wird übersprungen": "G-code line {number}: {code} is not a cutting move and is skipped",
+  "Das bearbeitete Textteil gibt es nicht mehr": "The edited text part no longer exists",
+  "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "Your own material library is replaced by the FAU default. The saved own library is kept as materials.json.bak in the settings folder.",
+  "FAU-Materialbibliothek wiederherstellen?": "Restore the FAU material library?",
+  "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Unsaved changes to the library will be lost.",
+  "Wiederherstellen": "Restore"
 }

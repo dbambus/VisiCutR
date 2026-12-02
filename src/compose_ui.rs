@@ -61,11 +61,24 @@ struct ShapeForm {
 /// Ergebnis eines Werkzeugs: neues Projekt und Hinweise.
 pub type Composed = Result<(Project, Vec<String>), compose::ComposeError>;
 
+/// Das Teil, dessen Text bearbeitet wird: an der gemerkten Stelle, wenn es
+/// dort noch diesen Text hat, sonst das einzige andere Teil mit diesem Text.
+fn editing_target(project: &Project, index: usize, original: &TextSource) -> Option<usize> {
+    let parts = project.all_parts();
+    let matches = |i: &usize| parts[*i].text.as_ref() == Some(original);
+    if index < parts.len() && matches(&index) {
+        return Some(index);
+    }
+    let mut found = (0..parts.len()).filter(matches);
+    let only = found.next()?;
+    found.next().is_none().then_some(only)
+}
+
 pub struct ComposeUi {
     open: Option<Tool>,
     /// Das Textfenster bearbeitet den Text dieses Teils (Position in der
-    /// Teileliste beim Öffnen), nicht des beim Übernehmen gewählten.
-    editing: Option<usize>,
+    /// Teileliste und Text beim Öffnen), nicht des beim Übernehmen gewählten.
+    editing: Option<(usize, TextSource)>,
     text: TextSource,
     shape: ShapeForm,
     sign: Sign,
@@ -389,7 +402,7 @@ impl ComposeUi {
     pub fn edit_text(&mut self, source: &TextSource, part: usize) {
         self.open(Tool::Text);
         self.text = source.clone();
-        self.editing = Some(part);
+        self.editing = Some((part, source.clone()));
     }
 
     /// Zeigt das offene Werkzeug; liefert das neue Projekt nach „Einfügen“.
@@ -502,11 +515,13 @@ impl ComposeUi {
         };
         match tool {
             Tool::Text if self.editing.is_some() => {
-                let part = self.editing.unwrap_or_default();
-                // Inzwischen kann ein anderes Teil gewählt sein.
-                if part >= project.part_count() {
-                    return Err(compose::ComposeError::NotText);
-                }
+                // Inzwischen kann ein anderes Teil gewählt oder ein Teil
+                // gelöscht sein: das Teil mit dem Text von damals.
+                let part = self
+                    .editing
+                    .as_ref()
+                    .and_then(|(index, original)| editing_target(project, *index, original))
+                    .ok_or(compose::ComposeError::TextPartGone)?;
                 let mut target = project.clone();
                 target.select_part(part);
                 compose::set_text(&target, &self.text).map(|p| (p, Vec::new()))
@@ -757,5 +772,46 @@ impl ComposeUi {
              sie werden nach ihren Umrissrechtecken angeordnet, größte zuerst.",
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edited_text_follows_its_part_after_a_deletion() {
+        let text = |t: &str| TextSource {
+            text: t.into(),
+            font: "sans-serif".into(),
+            size_mm: 10.0,
+            bold: false,
+            italic: false,
+            align: Align::Left,
+            line_spacing: 1.2,
+            operation: Operation::Engrave,
+            rotate_deg: 0.0,
+            mirrored: false,
+        };
+        let part = |t: Option<&str>| {
+            let mut part = Project::default().active();
+            part.svg = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.into();
+            part.text = t.map(text);
+            part
+        };
+        let mut project = Project::default();
+        project.set_all_parts(vec![part(Some("A")), part(Some("B")), part(None)], 0);
+        assert_eq!(editing_target(&project, 1, &text("B")), Some(1));
+        // Part A deleted while B's text window is open: B moved to 0, and
+        // the part now at 1 is no text.
+        project.set_all_parts(vec![part(Some("B")), part(None)], 0);
+        assert_eq!(editing_target(&project, 1, &text("B")), Some(0));
+        // B deleted too: nothing gets its text.
+        project.set_all_parts(vec![part(Some("A")), part(None)], 0);
+        assert_eq!(editing_target(&project, 0, &text("B")), None);
+        // Two parts with that text: only the remembered position counts.
+        project.set_all_parts(vec![part(Some("B")), part(Some("B"))], 0);
+        assert_eq!(editing_target(&project, 1, &text("B")), Some(1));
+        assert_eq!(editing_target(&project, 2, &text("B")), None);
     }
 }

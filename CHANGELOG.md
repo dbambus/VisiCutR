@@ -87,7 +87,8 @@ Testbetrieb.
     Senden oder Exportieren entfällt, wenn ein anderes Projekt geöffnet
     wird.
   - Die Felder unter „Skalieren“ ändern die Größe nicht mehr schon beim
-    Aufklappen.
+    Aufklappen und zeigen nach Drehen oder Spiegeln weiter den Maßstab zur
+    Originalgröße statt 100 %.
   - „FAU wiederherstellen“ fragt vorher nach.
   - „Text bearbeiten“ trifft auch nach dem Löschen eines Teils das
     richtige Textteil.

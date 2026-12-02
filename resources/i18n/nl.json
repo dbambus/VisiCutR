@@ -1091,5 +1091,21 @@
   "Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren": "Motief is groter dan het werkgebied: bij verzenden afsnijden of schalen",
   "Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten": "Motief is groter dan het werkgebied: het rood gearceerde deel wordt afgesneden",
   "Schritt liegt ganz außerhalb des Bauraums": "Stap ligt volledig buiten het werkgebied",
-  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation}: een stap ligt volledig buiten het werkgebied en vervalt"
+  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation}: een stap ligt volledig buiten het werkgebied en vervalt",
+  "Gravur wird beschnitten: {names}. Im orange schraffierten Rand graviert der Laser nicht.": "Gravure wordt afgesneden: {names}. In de oranje gearceerde rand graveert de laser niet.",
+  "Gravur wird beschnitten": "Gravure wordt afgesneden",
+  "Betroffen: {names}. Die Gravur reicht über das Bett hinaus oder in den Rand, den der Laserkopf für den Zeilenversatz braucht. Dort wird nicht graviert.": "Betreft: {names}. De gravure steekt buiten het bed uit of in de rand die de laserkop nodig heeft voor de regelverschuiving. Daar wordt niets gegraveerd.",
+  "Motiv": "Ontwerp",
+  "1 mm vom Rand versetzen": "1 mm van de rand verschuiven",
+  "Betroffen: {names}. Beim Gravieren versetzt der Laserkopf jede Zeile je nach Tempo ein Stück; direkt am linken oder rechten Rand fehlt dafür der Platz, und der Auftrag wird abgelehnt.": "Betreft: {names}. Bij het graveren verschuift de laserkop elke regel een stukje afhankelijk van de snelheid; direct aan de linker- of rechterrand is daar geen ruimte voor en de opdracht wordt geweigerd.",
+  "Die Gravur ist zu breit, um sie 1 mm vom Rand zu versetzen; bitte verkleinern.": "De gravure is te breed om 1 mm van de rand te verschuiven; maak haar kleiner.",
+  "Gravur 1 mm vom Bettrand versetzt": "Gravure 1 mm van de bedrand verschoven",
+  "Gravur zu nah am Bettrand": "Gravure te dicht bij de bedrand",
+  "Nicht versetzen": "Niet verschuiven",
+  "Empfohlen:": "Aanbevolen:",
+  "Die Gravur 1 mm vom Rand nach innen versetzen.": "De gravure 1 mm van de rand naar binnen verschuiven.",
+  "Abbrechen und das Motiv weiter nach innen schieben.": "Annuleren en het ontwerp verder naar binnen schuiven.",
+  "Trotzdem weiter": "Toch doorgaan",
+  "Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden": "Het project is sinds de voorbereiding gewijzigd; verstuur opnieuw",
+  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Vergrendeld zolang in het hoofdvenster een vraag open staat"
 }

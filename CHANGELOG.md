@@ -14,7 +14,22 @@ Testbetrieb.
   Bettrand gekappt, Gravuren beschnitten), „Auf Bauraum skalieren“
   verkleinert alle Teile gemeinsam, „Ablehnen“ bricht ab. Der Überstand
   bleibt auf der Arbeitsfläche sichtbar und ist rot schraffiert; die
-  Lineale reichen bis zum Rand des Motivs.
+  Lineale reichen bis zum Rand des Motivs. Die Zustimmung gilt nur für
+  die Teile, für die sie gegeben wurde; ein weiteres Teil, eine Kopie
+  oder eine neu geöffnete Zeichnung fragt erneut. Wird dabei eine Gravur
+  beschnitten, auch im Rand, den der Laserkopf für den Zeilenversatz
+  braucht, zeigt die Arbeitsfläche diesen Rand orange, und vor dem
+  Senden kommt eine eigene Rückfrage mit der Empfehlung, abzubrechen und
+  das Motiv nach innen zu schieben. „Auf Bauraum skalieren“ lässt
+  diesen Rand frei, statt die Gravur an x = 0 zu schieben.
+- **Gravur zu nah am Bettrand:** Liegt eine Gravur so nah am linken oder
+  rechten Rand, dass der Zeilenversatz keinen Platz hat, fragen Senden,
+  Export und Vorschau vorher nach: „1 mm vom Rand versetzen“ oder „Nicht
+  versetzen“. Bisher kam erst beim Vorbereiten die Fehlermeldung.
+- **Dialoge verschiebbar:** Hinweise und Rückfragen lassen sich mit der
+  Maus an Fläche oder Text greifen und verschieben, etwa um die
+  Schraffur dahinter zu sehen. Sie bleiben im Fenster und öffnen beim
+  nächsten Mal wieder mittig.
 - **Kamera:** Objektivprofil „Raspberry Pi Camera v3“ statt v2. Die
   Kalibrierung merkt sich die Bildgröße; Bilder anderer Größe werden mit
   einem Hinweis zum Neukalibrieren abgelehnt. Erkannte Passmarken sagen
@@ -32,6 +47,30 @@ Testbetrieb.
   die Nullmarke an der Ecke ist nicht mehr halb abgeschnitten.
 - **Dialoge** sehen einheitlich aus und liegen nie übereinander
   (Richtlinie: docs/UI-Hinweise.md).
+- **Korrekturen aus dem Audit von 1.0.3:**
+  - Senden geht an den gewählten Lasercutter, auch wenn vorher ein
+    Geräteentwurf offen war.
+  - Ein fertig erzeugtes parametrisches Teil übernimmt nur noch seine
+    Zeichnung und Lage, nicht inzwischen geänderte Einstellungen von
+    früher.
+  - Werkzeugfenster sind gesperrt, solange im Hauptfenster eine
+    Rückfrage offen ist. Hat sich das Projekt seit der Vorbereitung
+    geändert, sendet „Senden“ nicht, sondern bittet um erneutes Senden.
+  - Die Prüfung auf den Umfang der Rotationsachse zählt die Zeichnung,
+    nicht nur die Seite.
+  - Entf, Pfeiltasten und Widerrufen wirken nur noch im Reiter
+    „Vorbereiten“.
+  - Änderungen an Material, Laserwerten, Zuordnung, Rotationsachse und
+    Name bekommen einen eigenen Widerrufen-Schritt; Widerrufen setzt sie
+    nicht mehr still mit zurück.
+  - Die FabLab-Übernahme behält die eigene Kamerakalibrierung.
+  - Projektdateien lösen unter Windows auch über `\??\UNC\…` und
+    ähnliche Pfade keine Netzwerkverbindung mehr aus. Zeichnungen, die
+    selbst auf einem Netzlaufwerk liegen, betten ihre relativ
+    verknüpften Bilder wieder ein.
+  - SVG-Dateien: Die Entity-Prüfung liest die DTD wie der Parser und
+    bleibt auch bei vielen Entities schnell. Die Bildgrenze gilt auch für
+    JPEG-Dateien mit irreführendem Kopf.
 
 ## 1.0.3 – 24.11.2026
 

@@ -301,12 +301,20 @@ impl DeviceUi {
 
     /// Macht einen eingerichteten Lasercutter aktiv (Menü Datei → Lasercutter).
     pub fn select(&mut self, index: usize, project: &mut Project, status: &mut String) -> bool {
+        // Ein offener Entwurf der Geräteseite wird zuerst gesichert und
+        // bekommt die neue Wahl mit; sonst stellt `commit_draft` vor dem
+        // Senden seine alte Wahl wieder her (Audit 1.0.3, M1).
+        self.commit_draft(project, status);
         if index == self.store.selected || index >= self.store.devices.len() {
             return false;
         }
         let mut store = self.store.clone();
         store.selected = index;
-        self.save(store, project, status)
+        let saved = self.save(store, project, status);
+        if saved && let Some((draft, _)) = &mut self.draft {
+            draft.selected = index;
+        }
+        saved
     }
 
     /// Wählt den Lasercutter mit diesem Namen (`--laserdevice`); Groß- und
@@ -2136,6 +2144,40 @@ mod tests {
         assert_eq!(device.camera_url, "http://192.0.2.66:8080/image");
         assert!(device.camera_user.is_empty() && device.camera_password.is_empty());
         assert_eq!(camera_host("https://u:p@Host:1/x?y"), "host:1");
+    }
+
+    /// Saving writes `devices.json`: into a folder of its own for the tests.
+    fn test_config_dir() {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("visicutr-ui-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            // SAFETY: set once before any test of this binary reads it.
+            unsafe { std::env::set_var("VISICUTR_CONFIG_DIR", &dir) };
+            dir
+        });
+    }
+
+    #[test]
+    fn choosing_a_device_survives_an_open_draft() {
+        test_config_dir();
+        let mut store = DeviceStore::default();
+        let mut b = store.devices[0].clone();
+        b.name = "B".into();
+        b.hostname = "192.0.2.2".into();
+        store.devices.push(b);
+        let mut ui = DeviceUi::from_store(store);
+        let mut project = Project::default();
+        let mut status = String::new();
+        // Device page open with an unsaved change of device A.
+        ui.open_manager();
+        ui.draft.as_mut().unwrap().0.devices[0].description = "geändert".into();
+        assert!(ui.select(1, &mut project, &mut status));
+        // Sending saves the draft first: B stays chosen (audit 1.0.3, M1).
+        ui.commit_draft(&mut project, &mut status);
+        assert_eq!(ui.store.selected, 1);
+        assert_eq!(project.hostname, "192.0.2.2");
+        assert_eq!(ui.store.devices[0].description, "geändert");
     }
 
     #[test]

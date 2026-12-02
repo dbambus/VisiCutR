@@ -1091,5 +1091,21 @@
   "Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren": "Design is larger than the work area: cut off or scale when sending",
   "Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten": "Design is larger than the work area: the part hatched in red is cut off",
   "Schritt liegt ganz außerhalb des Bauraums": "Step lies entirely outside the work area",
-  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation}: a step lies entirely outside the work area and is skipped"
+  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation}: a step lies entirely outside the work area and is skipped",
+  "Gravur wird beschnitten: {names}. Im orange schraffierten Rand graviert der Laser nicht.": "Engraving is cut off: {names}. The laser does not engrave in the orange hatched margin.",
+  "Gravur wird beschnitten": "Engraving is cut off",
+  "Betroffen: {names}. Die Gravur reicht über das Bett hinaus oder in den Rand, den der Laserkopf für den Zeilenversatz braucht. Dort wird nicht graviert.": "Affected: {names}. The engraving reaches past the bed or into the margin the laser head needs for the line offset. Nothing is engraved there.",
+  "Motiv": "Design",
+  "1 mm vom Rand versetzen": "Move 1 mm from the edge",
+  "Betroffen: {names}. Beim Gravieren versetzt der Laserkopf jede Zeile je nach Tempo ein Stück; direkt am linken oder rechten Rand fehlt dafür der Platz, und der Auftrag wird abgelehnt.": "Affected: {names}. When engraving, the laser head offsets each line a little depending on speed; right at the left or right edge there is no room for that, and the job is refused.",
+  "Die Gravur ist zu breit, um sie 1 mm vom Rand zu versetzen; bitte verkleinern.": "The engraving is too wide to move it 1 mm from the edge; please make it smaller.",
+  "Gravur 1 mm vom Bettrand versetzt": "Engraving moved 1 mm from the bed edge",
+  "Gravur zu nah am Bettrand": "Engraving too close to the bed edge",
+  "Nicht versetzen": "Don't move",
+  "Empfohlen:": "Recommended:",
+  "Die Gravur 1 mm vom Rand nach innen versetzen.": "Move the engraving 1 mm inward from the edge.",
+  "Abbrechen und das Motiv weiter nach innen schieben.": "Cancel and move the design further inside.",
+  "Trotzdem weiter": "Continue anyway",
+  "Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden": "The project changed since it was prepared; please send again",
+  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Locked while a question is open in the main window"
 }

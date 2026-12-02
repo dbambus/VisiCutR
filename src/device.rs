@@ -488,7 +488,8 @@ fn keep_local(local: &LaserDevice, mut incoming: LaserDevice) -> LaserDevice {
         incoming.camera_user = local.camera_user.clone();
         incoming.camera_password = local.camera_password.clone();
     }
-    if incoming.camera_calibration.is_none() {
+    // The own calibration belongs to this camera; the archive's only fills a gap.
+    if local.camera_calibration.is_some() {
         incoming.camera_calibration = local.camera_calibration.clone();
     }
     if incoming.camera_markers.is_empty() {
@@ -897,12 +898,16 @@ mod tests {
         local.camera_user = "laser".into();
         local.camera_password = "geheim".into();
         local.machine.engrave_shift[0] += 3.0;
+        // An own calibration, while the FabLab file brings its homography.
+        let calibration = local.camera_calibration.as_mut().unwrap();
+        calibration.view_points[0][0] += 5.0;
+        calibration.picture_size = Some([4608, 2592]);
         let mut store = DeviceStore {
             devices: vec![local.clone()],
             ..DeviceStore::default()
         };
         let mut incoming = LaserDevice::fau();
-        incoming.camera_calibration = None;
+        assert!(incoming.camera_calibration.is_some());
         incoming.hostname = "neu".into();
         assert_eq!(store.replace(vec![incoming]), 1);
         let merged = &store.devices[0];

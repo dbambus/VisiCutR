@@ -1382,6 +1382,7 @@ pub fn add_part(
         source_file: None,
         parametric: None,
         text: None,
+        clip_to_bed: false,
     });
     Ok((result, notes))
 }

@@ -1091,5 +1091,21 @@
   "Motiv ist größer als der Bauraum: Beim Senden abschneiden oder skalieren": "Le motif est plus grand que la zone de travail : rogner ou mettre à l’échelle lors de l’envoi",
   "Motiv ist größer als der Bauraum: Der rot schraffierte Teil wird abgeschnitten": "Le motif est plus grand que la zone de travail : la partie hachurée en rouge est rognée",
   "Schritt liegt ganz außerhalb des Bauraums": "L’étape se trouve entièrement hors de la zone de travail",
-  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation} : une étape se trouve entièrement hors de la zone de travail et est omise"
+  "{operation}: Ein Schritt liegt ganz außerhalb des Bauraums und entfällt": "{operation} : une étape se trouve entièrement hors de la zone de travail et est omise",
+  "Gravur wird beschnitten: {names}. Im orange schraffierten Rand graviert der Laser nicht.": "La gravure est rognée : {names}. Le laser ne grave pas dans la marge hachurée en orange.",
+  "Gravur wird beschnitten": "La gravure est rognée",
+  "Betroffen: {names}. Die Gravur reicht über das Bett hinaus oder in den Rand, den der Laserkopf für den Zeilenversatz braucht. Dort wird nicht graviert.": "Concerné : {names}. La gravure dépasse du plateau ou entre dans la marge dont la tête laser a besoin pour le décalage de ligne. Rien n'y est gravé.",
+  "Motiv": "Motif",
+  "1 mm vom Rand versetzen": "Décaler de 1 mm du bord",
+  "Betroffen: {names}. Beim Gravieren versetzt der Laserkopf jede Zeile je nach Tempo ein Stück; direkt am linken oder rechten Rand fehlt dafür der Platz, und der Auftrag wird abgelehnt.": "Concerné : {names}. Lors de la gravure, la tête laser décale chaque ligne un peu selon la vitesse ; tout au bord gauche ou droit, la place manque et la tâche est refusée.",
+  "Die Gravur ist zu breit, um sie 1 mm vom Rand zu versetzen; bitte verkleinern.": "La gravure est trop large pour être décalée de 1 mm du bord ; veuillez la réduire.",
+  "Gravur 1 mm vom Bettrand versetzt": "Gravure décalée de 1 mm du bord du plateau",
+  "Gravur zu nah am Bettrand": "Gravure trop près du bord du plateau",
+  "Nicht versetzen": "Ne pas décaler",
+  "Empfohlen:": "Recommandé :",
+  "Die Gravur 1 mm vom Rand nach innen versetzen.": "Décaler la gravure de 1 mm vers l'intérieur.",
+  "Abbrechen und das Motiv weiter nach innen schieben.": "Annuler et déplacer le motif vers l'intérieur.",
+  "Trotzdem weiter": "Continuer quand même",
+  "Das Projekt wurde seit der Vorbereitung geändert; bitte erneut senden": "Le projet a été modifié depuis la préparation ; veuillez renvoyer",
+  "Gesperrt, solange im Hauptfenster eine Rückfrage offen ist": "Verrouillé tant qu’une question est ouverte dans la fenêtre principale"
 }

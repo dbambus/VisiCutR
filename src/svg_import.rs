@@ -222,12 +222,16 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
         };
     };
     let mut cache: HashMap<PathBuf, Result<String, String>> = HashMap::new();
-    // `base_dir` may come from a project file: never touch a network folder
-    // and never let a whole drive count as the folder of the drawing.
+    // Never touch a network folder and never let a whole drive count as the
+    // folder of the drawing. A folder from a project file is replaced by the
+    // project's own folder on opening (`replace_unsafe_image_folders`), so
+    // what is left is a folder the user opened a file from: on a mapped
+    // network drive `canonicalize` returns `\\?\UNC\…` for it, which is
+    // fine, Windows is connected there already.
     let folder = is_drawing_folder(base_dir)
         .then(|| std::fs::canonicalize(base_dir).ok())
         .flatten()
-        .filter(|folder| is_drawing_folder(folder));
+        .filter(|folder| folder.parent().is_some());
     let base_dir = folder.as_deref();
     let mut reported = std::collections::HashSet::new();
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
@@ -432,20 +436,30 @@ pub fn is_network_path(path: &Path) -> bool {
     if is_verbatim_disk(&text) {
         return false;
     }
+    // Positive list: besides a verbatim drive, nothing that starts with a
+    // backslash is local. `\\server\s`, `\\.\…` and the NT form
+    // `\??\UNC\server\s` all reach SMB on Windows; the last has no prefix
+    // for Rust and slipped through a check for two leading separators.
+    if text.starts_with('\\') {
+        return true;
+    }
     let mut start = text.chars();
-    if matches!(
-        (start.next(), start.next()),
-        (Some('\\' | '/'), Some('\\' | '/'))
-    ) {
+    if matches!((start.next(), start.next()), (Some('/'), Some('\\' | '/'))) {
         return true;
     }
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        if let Some(Component::Prefix(prefix)) = path.components().next() {
-            return !matches!(prefix.kind(), Prefix::Disk(..) | Prefix::VerbatimDisk(..));
-        }
+        // Local: relative, or a drive letter (`C:\…`, `\\?\C:\…`).
+        return match path.components().next() {
+            Some(Component::Prefix(prefix)) => {
+                !matches!(prefix.kind(), Prefix::Disk(..) | Prefix::VerbatimDisk(..))
+            }
+            Some(Component::RootDir) => true,
+            _ => false,
+        };
     }
+    #[allow(unreachable_code)]
     false
 }
 
@@ -711,6 +725,13 @@ mod tests {
         assert!(is_network_path(Path::new(r"\\.\C:\x")));
         assert!(is_network_path(Path::new("//?/C:/x")));
         assert!(is_network_path(Path::new(r"\\?\Volume{1}\x")));
+        // NT object paths (audit 1.0.3, H1) and anything else rooted in a
+        // backslash.
+        assert!(is_network_path(Path::new(r"\??\UNC\server\share\a.svg")));
+        assert!(!is_drawing_folder(Path::new(r"\??\UNC\server\share")));
+        assert!(is_network_path(Path::new(r"\??\C:\x")));
+        assert!(is_network_path(Path::new(r"\Device\Mup\server\s")));
+        assert!(is_network_path(Path::new(r"/\server\s")));
         // A sodipodi:absref on another computer is not tried either.
         let source = svg(r#"href="missing.png" sodipodi:absref="//attacker.example/s/red.png""#)
             .replace(

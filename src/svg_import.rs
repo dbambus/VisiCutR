@@ -454,12 +454,13 @@ pub fn is_network_path(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        // Local: relative, or a drive letter (`C:\…`, `\\?\C:\…`).
+        // Local: relative, a drive letter (`C:\…`, `\\?\C:\…`) or rooted
+        // with `/` on the current drive (`/home/…`; anything rooted with a
+        // backslash was refused above).
         return match path.components().next() {
             Some(Component::Prefix(prefix)) => {
                 !matches!(prefix.kind(), Prefix::Disk(..) | Prefix::VerbatimDisk(..))
             }
-            Some(Component::RootDir) => true,
             _ => false,
         };
     }

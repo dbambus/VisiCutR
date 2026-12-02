@@ -50,7 +50,9 @@ jobs:
     # The weekly run only checks the dependencies.
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Mit Cache genügen wenige Minuten; ohne (neue Abhängigkeiten) braucht
+    # Linux länger.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -126,9 +128,9 @@ jobs:
           fi
           echo "Release-Build mit LTO: $lto"
           echo "lto=$lto" >> "$GITHUB_OUTPUT"
-          if [[ "$lto" == false ]]; then
-            echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
-          fi
+          # Nicht über GITHUB_ENV: rust-cache nimmt CARGO_*-Variablen in den
+          # Cache-Schlüssel auf, Veröffentlichungen fänden sonst den Cache der
+          # übrigen Läufe nicht und bauten alles neu (1.0.4: über 40 Minuten).
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -157,6 +159,8 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO=false cargo test --locked --release --all-targets
 
       - name: Build portable desktop application
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ steps.lto.outputs.lto == 'true' && 'thin' || 'false' }}
         run: cargo build --locked --release --bins
 
       - name: Prepare Developer ID signing
@@ -195,6 +199,7 @@ jobs:
       - name: Build and sign macOS application bundle
         if: runner.os == 'macOS'
         env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ steps.lto.outputs.lto == 'true' && 'thin' || 'false' }}
           MACOS_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
         run: bash scripts/bundle-macos.sh
 

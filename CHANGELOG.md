@@ -17,6 +17,10 @@ Korrekturen aus dem Audit von 1.0.4.
 - **Windows:** VisiCutR hat wieder 16 MB Stack für den Hauptthread. Eine
   präparierte SVG mit einer langen `<use>`-Kette beendete das Programm beim
   Öffnen.
+- **Grenze für vervielfachte Inhalte:** Eine SVG, deren `<use>`-Verweise
+  mehr als 64 MB Inhalt ergeben, wird mit einer Meldung abgelehnt. Bisher
+  konnte eine kleine Datei das Programm minutenlang blockieren und
+  Gigabytes an Speicher belegen.
 
 ## 1.0.4 – 01.12.2026
 

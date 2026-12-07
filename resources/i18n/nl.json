@@ -329,6 +329,7 @@
   "SVG ist größer als 20 MB": "SVG is groter dan 20 MB",
   "SVG konnte nicht gelesen werden: {error}": "SVG kon niet worden gelezen: {error}",
   "SVG mit DTD-Entitäten lässt sich nicht erweitern; bitte als normales SVG speichern": "SVG met DTD-entiteiten kan niet worden uitgebreid; sla op als normale SVG",
+  "SVG vervielfacht über Verweise (<use>) zu viel Inhalt; bitte Verweise in Pfade umwandeln oder die Zeichnung vereinfachen": "De SVG vermenigvuldigt te veel inhoud via verwijzingen (<use>); zet de verwijzingen om in paden of vereenvoudig de tekening",
   "SVG-Gruppe ist unvollständig": "SVG-groep is onvolledig",
   "SVG-Objekt nicht vorhanden": "SVG-object niet aanwezig",
   "SVG-Pfad liegt außerhalb des tatsächlichen LTT-Arbeitsbetts": "SVG-pad ligt buiten het werkelijke LTT-laserbed",

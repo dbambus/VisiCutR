@@ -11,6 +11,8 @@ pub enum SvgError {
     TooLarge,
     /// Entity declarations that carry markup or expand too far.
     Entities,
+    /// `<use>` references expand beyond [`MAX_EXPANSION`].
+    TooMuchWork,
     Unreadable(usvg::Error),
     PreviewTooLarge,
 }
@@ -27,6 +29,10 @@ impl fmt::Display for SvgError {
                 tr("SVG enthält Entity-Definitionen mit Elementen oder zu großer Ausdehnung")
                     .to_string()
             }
+            Self::TooMuchWork => tr(
+                "SVG vervielfacht über Verweise (<use>) zu viel Inhalt; bitte Verweise in Pfade umwandeln oder die Zeichnung vereinfachen",
+            )
+            .to_string(),
             Self::Unreadable(error) => {
                 tr!("SVG konnte nicht gelesen werden: {error}", error = error)
             }
@@ -65,7 +71,150 @@ pub fn check_nesting(text: &str) -> Result<(), SvgError> {
     if nesting_depth(&text[body_start..]) > MAX_NESTING {
         return Err(SvgError::TooDeep);
     }
+    check_expansion(text)
+}
+
+/// Most work all `<use>` references of a drawing may expand to, measured
+/// in bytes of markup (embedded SVG images unpacked). usvg copies the
+/// referenced element for every `<use>` and limits only the number of
+/// nodes; a few KB could keep the application busy for minutes and take
+/// gigabytes (audit 1.0.4, M3).
+pub const MAX_EXPANSION: u64 = 64 * 1024 * 1024;
+
+/// What one `<use>` costs on its own, beyond the copied element: every
+/// copy is a group with transform, styles and bounding boxes.
+const USE_COST: u64 = 1024;
+
+/// Refuses documents whose `<use>` references expand beyond
+/// [`MAX_EXPANSION`]. Each element's expanded size is computed once,
+/// without recursion (a chain of thousands of `<use>` must not need
+/// stack), and references in a cycle count as nothing, as usvg drops them.
+fn check_expansion(text: &str) -> Result<(), SvgError> {
+    if !text.contains("<use") && !text.contains(":use") {
+        return Ok(());
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    // What cannot be parsed is reported by the parser that follows.
+    let Ok(document) = roxmltree::Document::parse_with_options(text, options) else {
+        return Ok(());
+    };
+    const SVG_NS: &str = "http://www.w3.org/2000/svg";
+    const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+    fn href<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
+        node.attribute((XLINK_NS, "href"))
+            .or_else(|| node.attribute("href"))
+            .map(str::trim)
+    }
+    let is_svg = |node: roxmltree::Node<'_, '_>, name: &str| {
+        node.is_element()
+            && node.tag_name().name() == name
+            && node.tag_name().namespace() == Some(SVG_NS)
+    };
+    let mut ids = std::collections::HashMap::new();
+    for node in document.descendants().filter(|n| n.is_element()) {
+        if let Some(id) = node.attribute("id") {
+            ids.entry(id).or_insert(node);
+        }
+    }
+    // Embedded SVG images: usvg unpacks and parses them for every copy.
+    let mut images = 0u64;
+    let mut image_cost = |node: roxmltree::Node<'_, '_>| -> Result<u64, SvgError> {
+        let left = MAX_EXPANSION.saturating_sub(images);
+        let cost = href(node).map_or(0, |href| svg_image_size(href, left));
+        images = images.saturating_add(cost);
+        if images > MAX_EXPANSION {
+            return Err(SvgError::TooMuchWork);
+        }
+        Ok(cost)
+    };
+    // Expanded size of each element: its markup, plus for every `<use>`
+    // inside it the expanded size of the target, plus unpacked images.
+    // Post-order walk with an explicit stack; `None` while in progress.
+    let mut expanded: std::collections::HashMap<roxmltree::NodeId, Option<u64>> =
+        std::collections::HashMap::new();
+    let root = document.root_element();
+    let mut stack = vec![(root, false)];
+    while let Some((node, children_done)) = stack.pop() {
+        let target = is_svg(node, "use")
+            .then(|| href(node))
+            .flatten()
+            .and_then(|href| href.strip_prefix('#'))
+            .and_then(|id| ids.get(id).copied());
+        if !children_done {
+            if expanded.contains_key(&node.id()) {
+                continue;
+            }
+            expanded.insert(node.id(), None);
+            stack.push((node, true));
+            for child in node.children().filter(|c| c.is_element()) {
+                if !expanded.contains_key(&child.id()) {
+                    stack.push((child, false));
+                }
+            }
+            if let Some(target) = target
+                && !expanded.contains_key(&target.id())
+            {
+                stack.push((target, false));
+            }
+            continue;
+        }
+        // A finished child's markup is part of this element's range; only
+        // its expansion beyond that is added, and only for children that
+        // are drawn where they stand (not definitions, which count where
+        // they are used).
+        let mut total = node.range().len() as u64;
+        let drawn = node
+            .children()
+            .filter(|c| c.is_element() && !is_svg(*c, "symbol"))
+            .filter(|_| !is_svg(node, "defs"));
+        for child in drawn {
+            let grown = expanded.get(&child.id()).copied().flatten().unwrap_or(0);
+            total = total.saturating_add(grown.saturating_sub(child.range().len() as u64));
+        }
+        if let Some(target) = target {
+            let copied = expanded.get(&target.id()).copied().flatten().unwrap_or(0);
+            total = total.saturating_add(USE_COST).saturating_add(copied);
+        }
+        if is_svg(node, "image") {
+            total = total.saturating_add(image_cost(node)?);
+        }
+        if total > MAX_EXPANSION {
+            return Err(SvgError::TooMuchWork);
+        }
+        expanded.insert(node.id(), Some(total));
+    }
     Ok(())
+}
+
+/// Unpacked size of an SVG image in a `data:` URI (0 for other images),
+/// counted up to `limit` + 1 bytes.
+fn svg_image_size(href: &str, limit: u64) -> u64 {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let Some((meta, data)) = href.strip_prefix("data:").and_then(|d| d.split_once(',')) else {
+        return 0;
+    };
+    let mime = meta.split(';').next().unwrap_or("").trim();
+    if !matches!(mime, "image/svg+xml" | "text/plain" | "") {
+        return 0;
+    }
+    let bytes = if meta.contains(";base64") {
+        let clean: Vec<u8> = data.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        match base64::engine::general_purpose::STANDARD.decode(&clean) {
+            Ok(bytes) => bytes,
+            Err(_) => return 0,
+        }
+    } else {
+        data.as_bytes().to_vec()
+    };
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return bytes.len() as u64;
+    }
+    let decoder = flate2::read::GzDecoder::new(bytes.as_slice());
+    std::io::copy(&mut decoder.take(limit + 1), &mut std::io::sink()).unwrap_or(0)
 }
 
 /// End of a DOCTYPE with internal subset (after its `]>`), read as strictly
@@ -1062,5 +1211,68 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 90 45"><rect width="9" height="9"/></svg>"#,
         );
         assert!((w - 25.4).abs() < 1e-4, "{w}");
+    }
+
+    #[test]
+    fn use_references_that_multiply_too_much_are_refused() {
+        use super::{SvgError, check_before_parsing};
+        let doc = |body: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10mm" height="10mm" viewBox="0 0 10 10">{body}</svg>"#
+            )
+        };
+        // A large path drawn a thousand times (audit 1.0.4, M3).
+        let path = format!(r#"<path id="p" d="M0 0{}"/>"#, " L1 1".repeat(20_000));
+        let uses = r##"<use xlink:href="#p"/>"##.repeat(1000);
+        let many = doc(&format!("<defs>{path}</defs>{uses}"));
+        assert!(matches!(
+            check_before_parsing(&many),
+            Err(SvgError::TooMuchWork)
+        ));
+        // Ten copies of ten copies …: 10⁴ instances are fine, 10⁵ are not.
+        let mut levels = String::from(r#"<rect id="l0" width="1" height="1"/>"#);
+        for level in 1..=5 {
+            let ten = format!(r##"<use href="#l{}"/>"##, level - 1).repeat(10);
+            levels += &format!(r#"<g id="l{level}">{ten}</g>"#);
+            let used = doc(&format!(
+                r##"<defs>{levels}</defs><use href="#l{level}"/>"##
+            ));
+            let result = check_before_parsing(&used);
+            if level < 5 {
+                assert!(result.is_ok(), "{level}");
+            } else {
+                assert!(matches!(result, Err(SvgError::TooMuchWork)));
+            }
+        }
+        // A small compressed SVG image that unpacks to 8 MB, used ten times.
+        let big = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>",
+            " ".repeat(8 << 20)
+        );
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, big.as_bytes()).unwrap();
+        let data = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            gz.finish().unwrap(),
+        );
+        let image = format!(
+            r#"<image id="i" width="1" height="1" href="data:image/svg+xml;base64,{data}"/>"#
+        );
+        let once = doc(&format!("<defs>{image}</defs>"));
+        assert!(check_before_parsing(&once).is_ok());
+        let uses = r##"<use href="#i"/>"##.repeat(10);
+        let bomb = doc(&format!("<defs>{image}</defs>{uses}"));
+        assert!(matches!(
+            check_before_parsing(&bomb),
+            Err(SvgError::TooMuchWork)
+        ));
+        // Ordinary reuse stays possible: a few hundred copies of a glyph.
+        let glyph = format!(r#"<path id="g" d="M0 0{}Z"/>"#, " L1 2".repeat(100));
+        let text = r##"<use href="#g" x="1"/>"##.repeat(5000);
+        assert!(check_before_parsing(&doc(&format!("<defs>{glyph}</defs>{text}"))).is_ok());
+        // A reference to itself or an ancestor counts as nothing.
+        let cycle =
+            doc(r##"<g id="a"><use href="#a"/><use href="#b"/></g><use id="b" href="#a"/>"##);
+        assert!(check_before_parsing(&cycle).is_ok());
     }
 }

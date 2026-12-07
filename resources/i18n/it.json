@@ -166,6 +166,7 @@
   "Hostname und Port müssen gesetzt sein": "Hostname e porta devono essere impostati",
   "Höchstens 16 Parametersätze je Schritt": "Al massimo 16 set di parametri per passo",
   "Höchstens 64 Bearbeitungsschritte sind zulässig": "Sono ammessi al massimo 64 passi di lavorazione",
+  "Höchstens {max} Teile je Projekt sind möglich": "Al massimo {max} parti per progetto sono possibili",
   "Höchstens {max} Teile sind möglich": "Sono possibili al massimo {max} parti",
   "Höhe": "Altezza",
   "Ignorieren": "Ignora",

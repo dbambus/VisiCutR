@@ -166,6 +166,7 @@
   "Hostname und Port müssen gesetzt sein": "Le nom d'hôte et le port doivent être renseignés",
   "Höchstens 16 Parametersätze je Schritt": "16 jeux de paramètres au maximum par étape",
   "Höchstens 64 Bearbeitungsschritte sind zulässig": "64 étapes d'usinage au maximum sont autorisées",
+  "Höchstens {max} Teile je Projekt sind möglich": "Au plus {max} pièces par projet sont possibles",
   "Höchstens {max} Teile sind möglich": "{max} pièces au maximum sont possibles",
   "Höhe": "Hauteur",
   "Ignorieren": "Ignorer",

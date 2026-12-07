@@ -166,6 +166,7 @@
   "Hostname und Port müssen gesetzt sein": "Hostnaam en poort moeten ingesteld zijn",
   "Höchstens 16 Parametersätze je Schritt": "Maximaal 16 parametersets per stap",
   "Höchstens 64 Bearbeitungsschritte sind zulässig": "Maximaal 64 bewerkingsstappen zijn toegestaan",
+  "Höchstens {max} Teile je Projekt sind möglich": "Maximaal {max} onderdelen per project zijn mogelijk",
   "Höchstens {max} Teile sind möglich": "Maximaal {max} onderdelen zijn mogelijk",
   "Höhe": "Hoogte",
   "Ignorieren": "Negeren",

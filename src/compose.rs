@@ -682,7 +682,7 @@ pub fn add_objects_as_part(
     let mut part = created.active();
     (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     let mut result = project.clone();
-    result.add_part(part);
+    result.add_part(part)?;
     Ok(result)
 }
 
@@ -718,7 +718,7 @@ pub fn paste_part(
         (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     }
     let mut result = project.clone();
-    result.add_part(part);
+    result.add_part(part)?;
     result.validate_document()?;
     Ok(result)
 }
@@ -1422,7 +1422,7 @@ pub fn add_part(
         parametric: None,
         text: None,
         clip_to_bed: false,
-    });
+    })?;
     Ok((result, notes))
 }
 
@@ -1644,7 +1644,7 @@ pub fn add_extra_parts(
             text: None,
             ..project.active()
         };
-        project.add_part(part);
+        project.add_part(part)?;
     }
     project.select_part(main);
     Ok(())
@@ -3006,11 +3006,13 @@ mod tests {
             height_mm: 10.0,
             ..Project::default()
         };
-        project.add_part(crate::project::Part {
-            name: "anderes".into(),
-            x_mm: 100.0,
-            ..project.active()
-        });
+        project
+            .add_part(crate::project::Part {
+                name: "anderes".into(),
+                x_mm: 100.0,
+                ..project.active()
+            })
+            .unwrap();
         let file = dir.join("schild.svg");
         std::fs::write(&file, drawing(30)).unwrap();
         let (updated, notes) = update_part(&project, &file, false).unwrap().unwrap();

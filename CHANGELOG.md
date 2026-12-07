@@ -25,6 +25,9 @@ Korrekturen aus dem Audit von 1.0.4.
   Bilddatei, wird sie nur einmal gelesen. Was nicht mehr in die 20 MB passt,
   wird gar nicht erst gelesen. Mehr als 1000 Bildverweise werden nicht
   nachgeschlagen.
+- **Höchstens 1000 Teile je Projekt:** Projektdateien mit mehr Teilen
+  werden abgelehnt. Gleiche Teile teilen sich in der Vorschau ein Bild,
+  auch direkt nach dem Öffnen.
 
 ## 1.0.4 – 01.12.2026
 

@@ -166,6 +166,7 @@
   "Hostname und Port müssen gesetzt sein": "Hostname and port must be set",
   "Höchstens 16 Parametersätze je Schritt": "At most 16 parameter sets per step",
   "Höchstens 64 Bearbeitungsschritte sind zulässig": "At most 64 processing steps are allowed",
+  "Höchstens {max} Teile je Projekt sind möglich": "At most {max} parts per project are possible",
   "Höchstens {max} Teile sind möglich": "At most {max} parts are possible",
   "Höhe": "Height",
   "Ignorieren": "Ignore",

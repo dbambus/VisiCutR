@@ -2365,7 +2365,7 @@ mod tests {
             parametric: None,
             text: None,
             clip_to_bed: false,
-        });
+        }).unwrap();
         assert_eq!(p.part_count(), 2);
         assert_eq!(p.active_part, 1);
         let job = prepare(&p).unwrap();

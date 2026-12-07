@@ -122,9 +122,9 @@ pub fn fit_to_content(source: &str) -> Option<String> {
     let doc = parse_root(source)?;
     let root = doc.root_element();
     let (scale, origin, offset) = user_units(root, canvas);
-    let x = origin[0] + (bbox.left() - offset[0]) / scale;
-    let y = origin[1] + (bbox.top() - offset[1]) / scale;
-    let (w, h) = (bbox.width() / scale, bbox.height() / scale);
+    let x = origin[0] + (bbox.left() - offset[0]) / scale[0];
+    let y = origin[1] + (bbox.top() - offset[1]) / scale[1];
+    let (w, h) = (bbox.width() / scale[0], bbox.height() / scale[1]);
     // Cut the old size attributes out of the start tag, back to front.
     let range = root.range();
     let mut tag_end = range.start;
@@ -157,8 +157,8 @@ pub fn fit_to_content(source: &str) -> Option<String> {
         name_end,
         &format!(
             " width=\"{}\" height=\"{}\" viewBox=\"{x} {y} {w} {h}\"",
-            w * scale,
-            h * scale
+            w * scale[0],
+            h * scale[1]
         ),
     );
     Some(format!(
@@ -216,10 +216,10 @@ pub fn clip_to_canvas(source: &str) -> Option<String> {
     }
     let clip = format!(
         r#"<clipPath id="{id}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath><g clip-path="url(#{id})">"#,
-        origin[0] - (offset[0] + margin) / scale,
-        origin[1] - (offset[1] + margin) / scale,
-        (canvas.width() + 2.0 * margin) / scale,
-        (canvas.height() + 2.0 * margin) / scale
+        origin[0] - (offset[0] + margin) / scale[0],
+        origin[1] - (offset[1] + margin) / scale[1],
+        (canvas.width() + 2.0 * margin) / scale[0],
+        (canvas.height() + 2.0 * margin) / scale[1]
     );
     Some(format!(
         "{}{clip}{}</g>{}",
@@ -262,6 +262,11 @@ fn widest_half_stroke(group: &resvg::usvg::Group) -> f32 {
 /// Id (prefix) of the clip path [`clip_to_canvas`] adds.
 const CANVAS_CLIP: &str = "visicutr-zeichenflaeche";
 
+/// Whether the drawing was clipped to its canvas by [`clip_to_canvas`].
+pub fn has_canvas_clip(svg: &str) -> bool {
+    svg.contains(&format!("clip-path=\"url(#{CANVAS_CLIP}"))
+}
+
 /// The group [`clip_to_canvas`] puts around the drawing.
 pub(crate) fn is_canvas_clip(node: roxmltree::Node<'_, '_>) -> bool {
     node.tag_name().name() == "g"
@@ -300,32 +305,58 @@ fn parse_root(source: &str) -> Option<roxmltree::Document<'_>> {
     .ok()
 }
 
-/// Canvas pixels → user units of the document (default `xMidYMid meet`):
-/// scale, viewBox origin and the offset of the viewBox on the canvas.
+/// Canvas pixels → user units of the document: scale in x and y, viewBox
+/// origin and the offset of the viewBox on the canvas, following the root's
+/// `preserveAspectRatio` (default `xMidYMid meet`).
 fn user_units(
     root: roxmltree::Node<'_, '_>,
     canvas: resvg::usvg::Size,
-) -> (f32, [f32; 2], [f32; 2]) {
+) -> ([f32; 2], [f32; 2], [f32; 2]) {
     let view_box: Option<Vec<f32>> = root.attribute("viewBox").map(|v| {
         v.split(|c: char| c == ',' || c.is_whitespace())
             .filter(|t| !t.is_empty())
             .filter_map(|t| t.parse().ok())
             .collect()
     });
-    match view_box.as_deref() {
-        Some(&[x, y, w, h]) if w > 0.0 && h > 0.0 => {
-            let scale = (canvas.width() / w).min(canvas.height() / h);
-            (
-                scale,
-                [x, y],
-                [
-                    (canvas.width() - w * scale) / 2.0,
-                    (canvas.height() - h * scale) / 2.0,
-                ],
-            )
-        }
-        _ => (1.0, [0.0, 0.0], [0.0, 0.0]),
+    let Some(&[x, y, w, h]) = view_box.as_deref() else {
+        return ([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
+    };
+    if !(w > 0.0 && h > 0.0) {
+        return ([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
     }
+    let (fit_x, fit_y) = (canvas.width() / w, canvas.height() / h);
+    let mut words = root
+        .attribute("preserveAspectRatio")
+        .unwrap_or("")
+        .split_whitespace()
+        .filter(|word| *word != "defer");
+    let align = words.next().unwrap_or("xMidYMid");
+    if align == "none" {
+        return ([fit_x, fit_y], [x, y], [0.0, 0.0]);
+    }
+    let scale = if words.next() == Some("slice") {
+        fit_x.max(fit_y)
+    } else {
+        fit_x.min(fit_y)
+    };
+    // Share of the free room before the viewBox: Min 0, Mid ½, Max 1.
+    let share = |axis: &str| {
+        if align.contains(&format!("{axis}Min")) {
+            0.0
+        } else if align.contains(&format!("{axis}Max")) {
+            1.0
+        } else {
+            0.5
+        }
+    };
+    (
+        [scale, scale],
+        [x, y],
+        [
+            (canvas.width() - w * scale) * share("x"),
+            (canvas.height() - h * scale) * share("Y"),
+        ],
+    )
 }
 
 /// Replaces `href`/`xlink:href` of `<image>` elements that point to local files
@@ -411,6 +442,12 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
             };
             let room = MAX_SVG_BYTES.saturating_sub(length - range.len());
             let embedded = match cache.get(&canonical) {
+                // Checked before the copy: a thousand references to one
+                // large image would copy it a thousand times for nothing.
+                Some(Ok(uri)) if uri.len() > room => {
+                    warnings.push(too_large());
+                    continue;
+                }
                 Some(embedded) => embedded.clone(),
                 None => {
                     if std::fs::metadata(&canonical)
@@ -792,6 +829,60 @@ mod tests {
         assert!(visible.right() <= canvas.width() + 0.01, "{visible:?}");
         let inside = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
         assert!(clip_to_canvas(inside).is_none());
+        assert!(has_canvas_clip(&clipped) && !has_canvas_clip(svg));
+    }
+
+    #[test]
+    fn clipping_and_fitting_follow_preserve_aspect_ratio() {
+        // Page 200×100 px showing a 100×100 viewBox; the square at x = 150
+        // (user units) lies beyond the page in every case, the one at the
+        // origin on it. Follow-up audit 1.0.4, N16.
+        for ratio in [
+            "none",
+            "xMinYMin meet",
+            "xMaxYMax meet",
+            "xMidYMid slice",
+            "xMinYMax slice",
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100" preserveAspectRatio="{ratio}"><rect x="40" y="40" width="20" height="20" fill="none" stroke="red"/><rect x="450" y="40" width="20" height="20" fill="none" stroke="red"/></svg>"#
+            );
+            let page = |source: &str| {
+                let tree = resvg::usvg::Tree::from_str(source, &crate::svg::options()).unwrap();
+                let bounds = crate::svg::visible_stroke_bounds(tree.root()).unwrap();
+                (bounds, tree.size())
+            };
+            // Where the inner square is drawn on the page.
+            let only = svg.replace(r#"<rect x="450""#, r#"<rect display="none" x="450""#);
+            let (shown, _) = page(&only);
+            let clipped = clip_to_canvas(&svg).unwrap_or_else(|| panic!("{ratio}"));
+            let (visible, canvas) = page(&clipped);
+            assert!(
+                visible.right() <= canvas.width() + 1.5,
+                "{ratio}: {visible:?}"
+            );
+            // With `slice` the inner square itself reaches past the page
+            // and ends at the clip (half the stroke plus half a pixel).
+            for (a, b) in [
+                (visible.left(), shown.left().max(-1.5)),
+                (visible.top(), shown.top().max(-1.5)),
+                (visible.bottom(), shown.bottom().min(canvas.height() + 1.5)),
+            ] {
+                assert!((a - b).abs() < 0.01, "{ratio}: {visible:?} {shown:?}");
+            }
+            // Fitting keeps the scale: the inner square stays as large.
+            let fitted = fit_to_content(&svg).unwrap_or_else(|| panic!("{ratio}"));
+            assert!(fit_to_content(&fitted).is_none(), "{ratio}");
+            let hidden = fitted.replace(r#"<rect x="450""#, r#"<rect display="none" x="450""#);
+            let tree = resvg::usvg::Tree::from_str(&hidden, &crate::svg::options()).unwrap();
+            let inner = tree.root().abs_bounding_box();
+            let before = {
+                let tree = resvg::usvg::Tree::from_str(&only, &crate::svg::options()).unwrap();
+                tree.root().abs_bounding_box()
+            };
+            assert!((inner.width() - before.width()).abs() < 0.01, "{ratio}");
+            assert!((inner.height() - before.height()).abs() < 0.01, "{ratio}");
+        }
     }
 
     use super::*;

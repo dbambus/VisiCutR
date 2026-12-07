@@ -85,12 +85,19 @@ pub const MAX_EXPANSION: u64 = 64 * 1024 * 1024;
 /// copy is a group with transform, styles and bounding boxes.
 const USE_COST: u64 = 1024;
 
+/// What one marker on one vertex costs beyond its content, and how much
+/// heavier a drawn marker is than its markup: usvg turns every marker
+/// instance into paths of its own (20 000 vertices with a marker of 50
+/// shapes, 100 KB of SVG, took 3 s and 500 MB; follow-up audit 1.0.4, M8).
+const MARKER_COST: u64 = 256;
+const MARKER_WEIGHT: u64 = 4;
+
 /// Refuses documents whose `<use>` references expand beyond
 /// [`MAX_EXPANSION`]. Each element's expanded size is computed once,
 /// without recursion (a chain of thousands of `<use>` must not need
 /// stack), and references in a cycle count as nothing, as usvg drops them.
 fn check_expansion(text: &str) -> Result<(), SvgError> {
-    if !text.contains("<use") && !text.contains(":use") {
+    if !text.contains("<use") && !text.contains(":use") && !text.contains("marker") {
         return Ok(());
     }
     let options = roxmltree::ParsingOptions {
@@ -119,6 +126,87 @@ fn check_expansion(text: &str) -> Result<(), SvgError> {
             ids.entry(id).or_insert(node);
         }
     }
+    // Markers: drawn once per vertex of the shape that names them, so one
+    // path multiplies a marker's content without any `<use>`. The marker
+    // properties are inherited; `inherited` holds start, mid and end for
+    // the elements where one is set (parents come first in document order).
+    fn marker_id(value: &str) -> Option<&str> {
+        let inner = value.trim().strip_prefix("url(")?.trim_end();
+        let inner = inner.strip_suffix(')')?.trim();
+        let inner = inner.trim_matches(|c| c == '"' || c == '\'');
+        Some(inner.trim().strip_prefix('#')?.trim())
+    }
+    type Markers<'a> = [Option<&'a str>; 3];
+    const MARKER_PROPERTIES: [&str; 3] = ["marker-start", "marker-mid", "marker-end"];
+    fn set_marker<'a>(markers: &mut Markers<'a>, name: &str, value: &'a str) {
+        let id = marker_id(value);
+        match MARKER_PROPERTIES.iter().position(|p| *p == name) {
+            Some(at) => markers[at] = id,
+            None if name == "marker" => *markers = [id; 3],
+            None => {}
+        }
+    }
+    let mut inherited: std::collections::HashMap<roxmltree::NodeId, Markers<'_>> =
+        std::collections::HashMap::new();
+    let mut any_marker = false;
+    // A style sheet can set markers on anything.
+    let mut styled_markers = false;
+    for node in document.descendants().filter(|n| n.is_element()) {
+        if is_svg(node, "style") {
+            styled_markers |= node
+                .children()
+                .any(|c| c.text().is_some_and(|t| t.contains("marker")));
+        }
+        let mut markers: Markers<'_> = node
+            .parent()
+            .and_then(|p| inherited.get(&p.id()).copied())
+            .unwrap_or_default();
+        for attribute in node.attributes() {
+            if attribute.namespace().is_none() {
+                set_marker(&mut markers, attribute.name(), attribute.value());
+            }
+        }
+        for declaration in node.attribute("style").unwrap_or("").split(';') {
+            if let Some((name, value)) = declaration.split_once(':') {
+                let value = value.trim().trim_end_matches("!important");
+                set_marker(&mut markers, name.trim(), value);
+            }
+        }
+        if markers.iter().any(Option::is_some) {
+            any_marker = true;
+            inherited.insert(node.id(), markers);
+        }
+    }
+    // Most vertices a shape can have (markers stand on vertices): two
+    // characters of path data or points make at most one.
+    let vertices = |node: roxmltree::Node<'_, '_>| -> u64 {
+        if node.tag_name().namespace() != Some(SVG_NS) {
+            return 0;
+        }
+        match node.tag_name().name() {
+            "path" => node.attribute("d").map_or(0, |d| d.len() as u64 / 2 + 1),
+            "polyline" | "polygon" => node
+                .attribute("points")
+                .map_or(0, |p| p.len() as u64 / 2 + 1),
+            "line" => 2,
+            _ => 0,
+        }
+    };
+    // The markers of a shape with how often each is drawn.
+    let shape_markers = |node: roxmltree::Node<'_, '_>| {
+        let count = if any_marker { vertices(node) } else { 0 };
+        let markers = if count == 0 {
+            None
+        } else {
+            inherited.get(&node.id()).copied()
+        };
+        markers
+            .unwrap_or_default()
+            .into_iter()
+            .zip([1, count, 1])
+            .filter_map(|(id, times)| Some((ids.get(id?).copied()?, times)))
+            .filter(|(target, _)| is_svg(*target, "marker"))
+    };
     // Embedded SVG images: usvg unpacks and parses them for every copy.
     let mut images = 0u64;
     let mut image_cost = |node: roxmltree::Node<'_, '_>| -> Result<u64, SvgError> {
@@ -159,6 +247,11 @@ fn check_expansion(text: &str) -> Result<(), SvgError> {
             {
                 stack.push((target, false));
             }
+            for (marker, _) in shape_markers(node) {
+                if !expanded.contains_key(&marker.id()) {
+                    stack.push((marker, false));
+                }
+            }
             continue;
         }
         // A finished child's markup is part of this element's range; only
@@ -178,6 +271,11 @@ fn check_expansion(text: &str) -> Result<(), SvgError> {
             let copied = expanded.get(&target.id()).copied().flatten().unwrap_or(0);
             total = total.saturating_add(USE_COST).saturating_add(copied);
         }
+        for (marker, times) in shape_markers(node) {
+            let drawn = expanded.get(&marker.id()).copied().flatten().unwrap_or(0);
+            let each = MARKER_COST.saturating_add(drawn.saturating_mul(MARKER_WEIGHT));
+            total = total.saturating_add(times.saturating_mul(each));
+        }
         if is_svg(node, "image") {
             total = total.saturating_add(image_cost(node)?);
         }
@@ -186,29 +284,47 @@ fn check_expansion(text: &str) -> Result<(), SvgError> {
         }
         expanded.insert(node.id(), Some(total));
     }
+    // Markers set by a style sheet cannot be told per shape: every shape
+    // counts with the largest marker.
+    if styled_markers {
+        let largest = document
+            .descendants()
+            .filter(|n| is_svg(*n, "marker"))
+            .filter_map(|n| expanded.get(&n.id()).copied().flatten())
+            .max();
+        if let Some(largest) = largest {
+            let each = MARKER_COST.saturating_add(largest.saturating_mul(MARKER_WEIGHT));
+            let all: u64 = document
+                .descendants()
+                .fold(0u64, |sum, n| sum.saturating_add(vertices(n)));
+            if all.saturating_mul(each) > MAX_EXPANSION {
+                return Err(SvgError::TooMuchWork);
+            }
+        }
+    }
     Ok(())
 }
 
 /// Unpacked size of an SVG image in a `data:` URI (0 for other images),
-/// counted up to `limit` + 1 bytes.
+/// counted up to `limit` + 1 bytes. The URI is read by the reader usvg uses
+/// (`data-url`), and the type is compared like [`resolve_data`] does: any
+/// other reading lets a spelling through that usvg still unpacks (type in
+/// capitals, `;BASE64`, base64 without padding, percent-encoded gzip;
+/// follow-up audit 1.0.4, M7).
 fn svg_image_size(href: &str, limit: u64) -> u64 {
-    use base64::Engine as _;
     use std::io::Read as _;
-    let Some((meta, data)) = href.strip_prefix("data:").and_then(|d| d.split_once(',')) else {
+    let Ok(url) = data_url::DataUrl::process(href) else {
         return 0;
     };
-    let mime = meta.split(';').next().unwrap_or("").trim();
-    if !matches!(mime, "image/svg+xml" | "text/plain" | "") {
+    let mime = url.mime_type();
+    if !matches!(
+        (mime.type_.as_str(), mime.subtype.as_str()),
+        ("image", "svg+xml") | ("text", "plain")
+    ) {
         return 0;
     }
-    let bytes = if meta.contains(";base64") {
-        let clean: Vec<u8> = data.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-        match base64::engine::general_purpose::STANDARD.decode(&clean) {
-            Ok(bytes) => bytes,
-            Err(_) => return 0,
-        }
-    } else {
-        data.as_bytes().to_vec()
+    let Ok((bytes, _)) = url.decode_to_vec() else {
+        return 0;
     };
     if !bytes.starts_with(&[0x1f, 0x8b]) {
         return bytes.len() as u64;
@@ -881,11 +997,34 @@ pub fn natural_size_mm(source: &str) -> Option<[f32; 2]> {
     (w > 0.0 && h > 0.0).then_some([w, h])
 }
 
+/// Longest side of a preview in pixels.
+pub const PREVIEW_SIDE: f32 = 1600.0;
+
+/// Pixels all previews of a project may have together (256 MB of RGBA).
+/// 1000 different parts at full size asked for 10 GB when a project file
+/// of less than 1 MB was opened (follow-up audit 1.0.4, M9).
+pub const PREVIEW_PIXELS: f32 = 64_000_000.0;
+
+/// Longest side for each preview of a project with `drawings` different
+/// drawings: full size for up to 25, smaller beyond, so that all together
+/// stay within [`PREVIEW_PIXELS`].
+pub fn preview_side(drawings: usize) -> f32 {
+    (PREVIEW_PIXELS / drawings.max(1) as f32)
+        .sqrt()
+        .clamp(64.0, PREVIEW_SIDE)
+}
+
 pub fn render(source: &str) -> Result<Preview, SvgError> {
+    render_within(source, PREVIEW_SIDE)
+}
+
+/// [`render`] with the longest side limited to `side` pixels.
+pub fn render_within(source: &str, side: f32) -> Result<Preview, SvgError> {
     check_before_parsing(source)?;
     let tree = usvg::Tree::from_str(source, &options()).map_err(SvgError::Unreadable)?;
     let size = tree.size();
-    let scale = (1600.0 / size.width().max(size.height())).min(2.0);
+    let side = side.clamp(1.0, PREVIEW_SIDE);
+    let scale = (side / size.width().max(size.height())).min(2.0);
     let width = (size.width() * scale).ceil().max(1.0) as u32;
     let height = (size.height() * scale).ceil().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or(SvgError::PreviewTooLarge)?;
@@ -1270,9 +1409,108 @@ mod tests {
         let glyph = format!(r#"<path id="g" d="M0 0{}Z"/>"#, " L1 2".repeat(100));
         let text = r##"<use href="#g" x="1"/>"##.repeat(5000);
         assert!(check_before_parsing(&doc(&format!("<defs>{glyph}</defs>{text}"))).is_ok());
+        // The same SVG image in spellings usvg reads as well (follow-up
+        // audit 1.0.4, M7).
+        let packed =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &data).unwrap();
+        let percent: String = packed.iter().map(|b| format!("%{b:02X}")).collect();
+        for href in [
+            format!("data:IMAGE/SVG+XML;base64,{data}"),
+            format!("data:image/svg+xml;BASE64,{data}"),
+            format!("data:image/svg+xml;charset=utf-8;base64,{data}"),
+            format!("data:image/svg+xml;base64,{}", data.trim_end_matches('=')),
+            format!("data:;base64,{data}"),
+            format!("data:image/svg+xml,{percent}"),
+        ] {
+            let image = format!(r#"<image id="i" width="1" height="1" href="{href}"/>"#);
+            let bomb = doc(&format!("<defs>{image}</defs>{uses}"));
+            assert!(
+                matches!(check_before_parsing(&bomb), Err(SvgError::TooMuchWork)),
+                "{}",
+                &href[..40]
+            );
+        }
         // A reference to itself or an ancestor counts as nothing.
         let cycle =
             doc(r##"<g id="a"><use href="#a"/><use href="#b"/></g><use id="b" href="#a"/>"##);
         assert!(check_before_parsing(&cycle).is_ok());
+    }
+
+    #[test]
+    fn previews_of_many_drawings_share_a_pixel_budget() {
+        use super::{PREVIEW_PIXELS, preview_side, render_within};
+        assert_eq!(preview_side(1), 1600.0);
+        assert_eq!(preview_side(25), 1600.0);
+        let page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>"#;
+        let full = super::render(page).unwrap();
+        for drawings in [26, 100, 1000] {
+            let preview = render_within(page, preview_side(drawings)).unwrap();
+            let pixels = preview.pixmap.width() * preview.pixmap.height();
+            assert!(
+                (pixels as f32) * (drawings as f32) <= PREVIEW_PIXELS,
+                "{drawings}"
+            );
+            // The size in mm does not depend on the resolution.
+            assert_eq!(preview.width_mm, full.width_mm);
+        }
+        assert_eq!((full.pixmap.width(), full.pixmap.height()), (1600, 800));
+    }
+
+    #[test]
+    fn markers_that_multiply_too_much_are_refused() {
+        use super::{SvgError, check_before_parsing};
+        let doc = |body: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10">{body}</svg>"#
+            )
+        };
+        let marker = |shapes: usize| {
+            format!(
+                r#"<defs><marker id="m" markerWidth="2" markerHeight="2">{}</marker></defs>"#,
+                r#"<path d="M0 0L1 1L0 1Z"/>"#.repeat(shapes)
+            )
+        };
+        let line = " L1 1 L2 0".repeat(10_000);
+        // 20 000 vertices with 50 shapes each: 3 s and 500 MB from 100 KB
+        // (follow-up audit 1.0.4, M8), however the marker is named.
+        for shape in [
+            format!(r#"<path d="M0 0{line}" marker-mid="url(#m)"/>"#),
+            format!(r#"<path d="M0 0{line}" style="fill:none; marker-mid : url( '#m' )"/>"#),
+            format!(r#"<path d="M0 0{line}" style="marker:url(#m)"/>"#),
+            format!(r#"<g marker-mid="url(#m)"><g><path d="M0 0{line}"/></g></g>"#),
+            format!(
+                r#"<polyline points="0 0{}" marker-mid="url(#m)"/>"#,
+                " 1 1 2 0".repeat(10_000)
+            ),
+            format!(r#"<style>path {{ marker-mid: url(#m) }}</style><path d="M0 0{line}"/>"#),
+        ] {
+            let result = check_before_parsing(&doc(&format!("{}{shape}", marker(50))));
+            assert!(
+                matches!(result, Err(SvgError::TooMuchWork)),
+                "{}",
+                &shape[..40]
+            );
+        }
+        // Not inherited where it is switched off, and unused markers cost
+        // nothing.
+        let off =
+            format!(r#"<g marker-mid="url(#m)"><path d="M0 0{line}" marker-mid="none"/></g>"#);
+        assert!(check_before_parsing(&doc(&format!("{}{off}", marker(50)))).is_ok());
+        let unused = format!(r#"<path d="M0 0{line}"/>"#);
+        assert!(check_before_parsing(&doc(&format!("{}{unused}", marker(50)))).is_ok());
+        // Ordinary drawings: 10 000 dimension lines with an arrow at both
+        // ends, and a long path with small dots.
+        let arrow = r#"<defs><marker id="a" orient="auto" markerWidth="4" markerHeight="4"><path d="M0 0L4 2L0 4Z"/></marker></defs>"#;
+        let lines =
+            r#"<line x1="0" y1="0" x2="5" y2="5" marker-start="url(#a)" marker-end="url(#a)"/>"#
+                .repeat(10_000);
+        assert!(check_before_parsing(&doc(&format!("{arrow}{lines}"))).is_ok());
+        let dotted = format!(
+            r#"<path d="M0 0{}" marker-mid="url(#a)"/>"#,
+            " L1 1".repeat(2000)
+        );
+        assert!(check_before_parsing(&doc(&format!("{arrow}{dotted}"))).is_ok());
+        // The result still renders.
+        assert!(super::render(&doc(&format!("{arrow}{dotted}"))).is_ok());
     }
 }

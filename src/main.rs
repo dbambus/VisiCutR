@@ -1634,6 +1634,13 @@ impl VisiCutR {
                 )
                 .filter_map(|(texture, svg)| texture.clone().map(|t| (svg, t)))
                 .collect();
+        // Alle Vorschauen zusammen bleiben in einem Pixelbudget: Viele
+        // verschiedene Teile werden kleiner gezeichnet (svg::preview_side).
+        let drawings: std::collections::HashSet<&str> = std::iter::once(project.svg.as_str())
+            .chain(project.parts.iter().map(|p| p.svg.as_str()))
+            .filter(|svg| !svg.is_empty())
+            .collect();
+        let side = svg::preview_side(drawings.len());
         let mut texture = |svg: &'a str| -> Result<Option<egui::TextureHandle>, String> {
             if svg.is_empty() {
                 return Ok(None);
@@ -1641,7 +1648,7 @@ impl VisiCutR {
             if let Some(texture) = known.get(svg) {
                 return Ok(Some(texture.clone()));
             }
-            let preview = svg::render(svg)?;
+            let preview = svg::render_within(svg, side)?;
             let texture = ctx.load_texture(
                 "SVG",
                 color_image(preview.pixmap),
@@ -1771,7 +1778,7 @@ impl VisiCutR {
         self.project.part_text = None;
         // Abschneiden am Bettrand gilt nur für die Zeichnung, für die es
         // bestätigt wurde.
-        self.project.clip_to_bed = false;
+        self.project.clip_to_bed = None;
         self.project.name = name;
         self.project.width_mm = preview.width_mm;
         self.project.height_mm = preview.height_mm;

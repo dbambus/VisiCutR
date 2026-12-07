@@ -1611,10 +1611,10 @@ impl VisiCutR {
     /// Texturen für alle Teile von `project`; Grafiken, die schon angezeigt
     /// werden, behalten ihre Textur, die übrigen werden gezeichnet.
     #[allow(clippy::type_complexity)]
-    fn textures_for(
-        &self,
+    fn textures_for<'a>(
+        &'a self,
         ctx: &egui::Context,
-        project: &Project,
+        project: &'a Project,
     ) -> Result<
         (
             Option<egui::TextureHandle>,
@@ -1622,27 +1622,33 @@ impl VisiCutR {
         ),
         String,
     > {
-        let existing: Vec<(&str, &egui::TextureHandle)> = std::iter::once(&self.textures.active)
-            .chain(&self.textures.parts)
-            .zip(
-                std::iter::once(self.project.svg.as_str())
-                    .chain(self.project.parts.iter().map(|p| p.svg.as_str())),
-            )
-            .filter_map(|(texture, svg)| texture.as_ref().map(|t| (svg, t)))
-            .collect();
-        let texture = |svg: &str| -> Result<Option<egui::TextureHandle>, String> {
+        // Parts with the same drawing share one texture, the ones shown so
+        // far and the ones made here: hundreds of equal parts (a nested
+        // sheet, a project file) need one preview, not hundreds.
+        let mut known: std::collections::HashMap<&str, egui::TextureHandle> =
+            std::iter::once(&self.textures.active)
+                .chain(&self.textures.parts)
+                .zip(
+                    std::iter::once(self.project.svg.as_str())
+                        .chain(self.project.parts.iter().map(|p| p.svg.as_str())),
+                )
+                .filter_map(|(texture, svg)| texture.clone().map(|t| (svg, t)))
+                .collect();
+        let mut texture = |svg: &'a str| -> Result<Option<egui::TextureHandle>, String> {
             if svg.is_empty() {
                 return Ok(None);
             }
-            if let Some((_, texture)) = existing.iter().find(|(s, _)| *s == svg) {
-                return Ok(Some((*texture).clone()));
+            if let Some(texture) = known.get(svg) {
+                return Ok(Some(texture.clone()));
             }
             let preview = svg::render(svg)?;
-            Ok(Some(ctx.load_texture(
+            let texture = ctx.load_texture(
                 "SVG",
                 color_image(preview.pixmap),
                 egui::TextureOptions::LINEAR,
-            )))
+            );
+            known.insert(svg, texture.clone());
+            Ok(Some(texture))
         };
         let active = texture(&project.svg)?;
         let others = project
@@ -1672,13 +1678,18 @@ impl VisiCutR {
         if self.textures.active.is_none() {
             return;
         }
-        self.checkpoint();
-        let mut all = self.all_textures();
-        all.push(self.textures.active.clone());
         let mut part = self.project.active();
         part.x_mm += 5.0;
         part.y_mm += 5.0;
-        self.project.add_part(part);
+        let mut next = self.project.clone();
+        if let Err(error) = next.add_part(part) {
+            self.messages.status = error.to_string();
+            return;
+        }
+        self.checkpoint();
+        let mut all = self.all_textures();
+        all.push(self.textures.active.clone());
+        self.project = next;
         self.arrange_textures(all);
         self.file.dirty = true;
         self.messages.status = tr("Teil dupliziert · Widerrufen macht es rückgängig").into();
@@ -1842,7 +1853,11 @@ impl VisiCutR {
             if let Some(whole) = visicut_core::svg_import::fit_to_content(&imported.svg) {
                 match self.fit_policy {
                     Some(true) => imported.svg = whole,
-                    Some(false) => {}
+                    // Nur die Zeichenfläche: was außerhalb liegt, zeigt die
+                    // Arbeitsfläche nicht und wird deshalb auch nicht gelasert.
+                    Some(false) => {
+                        imported.svg = visicut_core::svg_import::frame_drawing(imported.svg, false)
+                    }
                     None => {
                         self.pending.import = Some(PendingImport {
                             paths: vec![path.to_owned()],
@@ -6889,11 +6904,13 @@ mod tests {
             width_mm: 10.0,
             ..Project::default()
         };
-        project.add_part(Part {
-            name: String::new(),
-            width_mm: 20.0,
-            ..project.active()
-        });
+        project
+            .add_part(Part {
+                name: String::new(),
+                width_mm: 20.0,
+                ..project.active()
+            })
+            .unwrap();
         project.select_part(0);
         assert_eq!(part_summary(&project, 0).0, "A");
         assert_eq!(part_summary(&project, 1).1, 20.0);

@@ -27,6 +27,7 @@ pub enum ProjectError {
     RotaryDiameter,
     Position,
     TooManySteps,
+    TooManyParts,
     TooManyParameterSets,
     ExtraShift,
     RuleWithObjects,
@@ -80,6 +81,12 @@ impl fmt::Display for ProjectError {
             }
             Self::Position => tr("Position muss endlich sein"),
             Self::TooManySteps => tr("Höchstens 64 Bearbeitungsschritte sind zulässig"),
+            Self::TooManyParts => {
+                return f.write_str(&tr!(
+                    "Höchstens {max} Teile je Projekt sind möglich",
+                    max = MAX_PARTS
+                ));
+            }
             Self::TooManyParameterSets => tr("Höchstens 16 Parametersätze je Schritt"),
             Self::ExtraShift => {
                 tr("Zusätzlicher Zeilenversatz muss zwischen −50 und 50 Pixeln liegen")
@@ -987,12 +994,16 @@ impl Project {
 
     /// Appends a part and makes it active. Cutting it off at the bed edge
     /// is asked again, also for a copy of a part where it was accepted.
-    pub fn add_part(&mut self, mut part: Part) {
+    pub fn add_part(&mut self, mut part: Part) -> Result<(), ProjectError> {
         part.clip_to_bed = false;
         let mut all = self.all_parts();
+        if all.len() >= MAX_PARTS {
+            return Err(ProjectError::TooManyParts);
+        }
         all.push(part);
         let index = all.len() - 1;
         self.set_all_parts(all, index);
+        Ok(())
     }
 
     /// Removes the active part; the following (or last) part becomes active.
@@ -1076,6 +1087,11 @@ impl Project {
     pub fn validate_document(&self) -> Result<(), ProjectError> {
         if self.format_version != 2 {
             return Err(ProjectError::UnknownVersion);
+        }
+        // Every part gets its own preview texture: a small file must not
+        // ask for gigabytes.
+        if self.parts.len() >= MAX_PARTS {
+            return Err(ProjectError::TooManyParts);
         }
         // Before anything parses the drawings (see `svg::MAX_NESTING`).
         let parametric = self.parts.iter().filter_map(|p| p.parametric.as_ref());
@@ -1199,6 +1215,11 @@ impl Project {
 /// Most processing steps of a part (the LTT job holds 64).
 pub const MAX_STEPS: usize = 64;
 
+/// Most parts of a project, the active one included; above
+/// [`crate::compose::MAX_COPIES`], so that nested parts can still be added
+/// to.
+pub const MAX_PARTS: usize = 1000;
+
 /// Sizes, position and laser values of a part that is not active.
 fn validate_part_values(part: &Part) -> Result<(), ProjectError> {
     for (error, value) in [
@@ -1308,6 +1329,30 @@ mod tests {
         assert!(!p.needs_clipping());
     }
     #[test]
+    fn a_project_holds_at_most_max_parts() {
+        let mut p = Project {
+            svg: "<svg/>".into(),
+            ..Default::default()
+        };
+        for _ in 1..MAX_PARTS {
+            p.add_part(p.active()).unwrap();
+        }
+        assert_eq!(p.part_count(), MAX_PARTS);
+        assert!(p.validate_document().is_ok());
+        assert!(matches!(
+            p.add_part(p.active()),
+            Err(ProjectError::TooManyParts)
+        ));
+        assert_eq!(p.part_count(), MAX_PARTS);
+        // A file with more parts is refused when opened.
+        p.parts.push(p.active());
+        assert!(matches!(
+            p.validate_document(),
+            Err(ProjectError::TooManyParts)
+        ));
+    }
+
+    #[test]
     fn consent_to_cut_off_belongs_to_the_part() {
         let big = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800mm" height="800mm" viewBox="0 0 800 800"><rect width="800" height="800" fill="none" stroke="black"/></svg>"#;
         let mut p = Project {
@@ -1323,7 +1368,7 @@ mod tests {
         let mut copy = p.active();
         copy.name = "B".into();
         copy.x_mm = 300.0;
-        p.add_part(copy);
+        p.add_part(copy).unwrap();
         assert!(!p.clip_to_bed && p.needs_clipping());
         // Selecting parts keeps each one's consent.
         p.select_part(0);
@@ -1339,7 +1384,7 @@ mod tests {
         small.x_mm = 10.0;
         small.width_mm = 10.0;
         small.height_mm = 10.0;
-        p.add_part(small);
+        p.add_part(small).unwrap();
         p.accept_clipping();
         assert!(!p.clip_to_bed);
     }
@@ -1417,7 +1462,7 @@ mod tests {
         let mut part = p.active();
         part.width_mm = 10.0;
         part.height_mm = 10.0;
-        p.add_part(part.clone());
+        p.add_part(part.clone()).unwrap();
         assert!(p.validate_document().is_ok());
         // `parts` holds the parts that are not active.
         p.parts[0].speed_percent = 0.0;

@@ -100,7 +100,11 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   Geräts. Das Kennwort steht am besten in einer Datei (`--password-file
   DATEI`) oder in der Umgebungsvariable `VISICUTR_CAMERA_PASSWORD`;
   `--password` zeigt es in der Prozessliste. Die Anmeldung geht unverschlüsselt
-  über HTTP, also nur im Labornetz verwenden. Jede
+  über HTTP, also nur im Labornetz verwenden. Ohne Anmeldung beantwortet der
+  Server nur Anfragen an eine IP-Adresse oder an `localhost`; steht in
+  VisiCutR ein Rechnername in der Kamera-URL, wird er mit
+  `--allow-host NAME` freigegeben. So kann keine Website das Kamerabild
+  über DNS-Rebinding lesen. Jede
   Verbindung hat Fristen (Anfrage 10 s, Antwort 30 s), der Aufnahmebefehl
   wird nach 30 s beendet, Fehlerdetails stehen nur in der Konsole des
   Servers.

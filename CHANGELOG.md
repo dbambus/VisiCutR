@@ -3,6 +3,38 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
+## Unveröffentlicht
+
+Korrekturen aus dem Audit von 1.0.4.
+
+- **Nur Zeichenfläche heißt nur Zeichenfläche:** Ragt eine Zeichnung über
+  ihre Seite hinaus und wird „Nur Zeichenfläche“ gewählt, wird alles
+  außerhalb der Seite jetzt abgeschnitten. Bisher zeigte die Arbeitsfläche
+  nur die Seite, geschnitten und graviert wurde aber auch, was daneben lag.
+  Ein Objekt bündig am Seitenrand bleibt mit seiner ganzen Linie erhalten.
+  Dasselbe gilt beim Hinzufügen und beim Neu laden von Teilen. Drehen,
+  Anordnen und Verschachteln rechnen nur noch mit dem sichtbaren Teil.
+- **Windows:** VisiCutR hat wieder 16 MB Stack für den Hauptthread. Eine
+  präparierte SVG mit einer langen `<use>`-Kette beendete das Programm beim
+  Öffnen.
+- **Grenze für vervielfachte Inhalte:** Eine SVG, deren `<use>`-Verweise
+  mehr als 64 MB Inhalt ergeben, wird mit einer Meldung abgelehnt. Bisher
+  konnte eine kleine Datei das Programm minutenlang blockieren und
+  Gigabytes an Speicher belegen.
+- **Bilder beim Import:** Verweist eine SVG viele Male auf dieselbe große
+  Bilddatei, wird sie nur einmal gelesen. Was nicht mehr in die 20 MB passt,
+  wird gar nicht erst gelesen. Mehr als 1000 Bildverweise werden nicht
+  nachgeschlagen.
+- **Höchstens 1000 Teile je Projekt:** Projektdateien mit mehr Teilen
+  werden abgelehnt. Gleiche Teile teilen sich in der Vorschau ein Bild,
+  auch direkt nach dem Öffnen.
+- **Kameraserver:** Ohne Anmeldung beantwortet er nur noch Anfragen an eine
+  IP-Adresse, an `localhost` oder an einen mit `--allow-host NAME`
+  genannten Rechnernamen. Eine Website konnte sonst per DNS-Rebinding das
+  Kamerabild lesen. Wer den Server ohne Anmeldung im Netz betreibt und in
+  VisiCutR einen Rechnernamen als Kamera-URL eingetragen hat, ergänzt
+  `--allow-host` mit diesem Namen.
+
 ## 1.0.4 – 01.12.2026
 
 Motive größer als der Bauraum, Kamera v3 und Korrekturen aus dem

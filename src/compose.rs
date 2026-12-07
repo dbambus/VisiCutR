@@ -682,7 +682,7 @@ pub fn add_objects_as_part(
     let mut part = created.active();
     (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     let mut result = project.clone();
-    result.add_part(part);
+    result.add_part(part)?;
     Ok(result)
 }
 
@@ -718,7 +718,7 @@ pub fn paste_part(
         (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     }
     let mut result = project.clone();
-    result.add_part(part);
+    result.add_part(part)?;
     result.validate_document()?;
     Ok(result)
 }
@@ -1422,7 +1422,7 @@ pub fn add_part(
         parametric: None,
         text: None,
         clip_to_bed: false,
-    });
+    })?;
     Ok((result, notes))
 }
 
@@ -1443,11 +1443,9 @@ pub fn add_files_as_parts(
         let appended = crate::import::read_file(path)
             .map_err(ComposeError::from)
             .and_then(|imported| {
-                // Ragt die Zeichnung über die Zeichenfläche, wächst diese mit.
-                let svg = whole_drawing
-                    .then(|| crate::svg_import::fit_to_content(&imported.svg))
-                    .flatten()
-                    .unwrap_or(imported.svg);
+                // Ragt die Zeichnung über die Zeichenfläche, wächst diese
+                // mit oder alles außerhalb wird abgeschnitten.
+                let svg = crate::svg_import::frame_drawing(imported.svg, whole_drawing);
                 let (mut next, more) = add_part(&result, &stem, &svg, imported.steps)?;
                 next.part_source_file = Some(path.display().to_string());
                 next.part_parametric = imported.parametric;
@@ -1550,10 +1548,7 @@ fn refresh_part(
             .map_err(ComposeError::in_file(&name))?
             .0;
     }
-    let svg = whole_drawing
-        .then(|| crate::svg_import::fit_to_content(&imported.svg))
-        .flatten()
-        .unwrap_or(imported.svg);
+    let svg = crate::svg_import::frame_drawing(imported.svg, whole_drawing);
     part.parametric = imported.parametric;
     if svg == part.svg {
         return Ok((false, Vec::new()));
@@ -1649,7 +1644,7 @@ pub fn add_extra_parts(
             text: None,
             ..project.active()
         };
-        project.add_part(part);
+        project.add_part(part)?;
     }
     project.select_part(main);
     Ok(())
@@ -1883,7 +1878,17 @@ fn convex_hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 fn content_points(group: &usvg::Group, points: &mut Vec<[f64; 2]>) {
     for node in group.children() {
         match node {
-            usvg::Node::Group(g) => content_points(g, points),
+            usvg::Node::Group(g) => {
+                let start = points.len();
+                content_points(g, points);
+                // Hidden by a clip path: pulled onto its edge.
+                if let Some(clip) = svg::clip_rect(g) {
+                    for p in &mut points[start..] {
+                        p[0] = p[0].clamp(clip.left() as f64, clip.right() as f64);
+                        p[1] = p[1].clamp(clip.top() as f64, clip.bottom() as f64);
+                    }
+                }
+            }
             usvg::Node::Path(path) => {
                 let t = path.abs_transform();
                 for p in path.data().points() {
@@ -1912,43 +1917,35 @@ fn content_points(group: &usvg::Group, points: &mut Vec<[f64; 2]>) {
 /// box leaves out mitred corners of turned strokes (a 300 mm frame turned
 /// by 30° came out 2 mm too small), so strokes are outlined here.
 fn ink_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
-    let mut bounds: Option<tiny_skia::Rect> = None;
-    let mut add = |rect: Option<tiny_skia::Rect>| {
-        bounds = match (bounds, rect) {
-            (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
-                a.left().min(b.left()),
-                a.top().min(b.top()),
-                a.right().max(b.right()),
-                a.bottom().max(b.bottom()),
-            ),
-            (a, b) => a.or(b),
-        };
-    };
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(g) => add(ink_bounds(g)),
-            usvg::Node::Text(text) => add(ink_bounds(text.flattened())),
-            usvg::Node::Path(path) => {
-                let transform = path.abs_transform();
-                let placed = |outline: tiny_skia::Path| {
-                    outline
-                        .transform(transform)
-                        .and_then(|p| p.compute_tight_bounds())
-                };
-                if path.fill().is_some() {
-                    add(placed(path.data().clone()));
-                }
-                if let Some(stroke) = path.stroke() {
-                    add(path
-                        .data()
-                        .stroke(&stroke.to_tiny_skia(), 1.0)
-                        .and_then(placed));
-                }
+    // Objects hidden by a clip path (the canvas, see
+    // svg_import::clip_to_canvas) do not widen the frame.
+    svg::visible_union(group, &|node| match node {
+        usvg::Node::Text(text) => ink_bounds(text.flattened()),
+        usvg::Node::Path(path) => {
+            let transform = path.abs_transform();
+            let placed = |outline: tiny_skia::Path| {
+                outline
+                    .transform(transform)
+                    .and_then(|p| p.compute_tight_bounds())
+            };
+            let fill = path.fill().and_then(|_| placed(path.data().clone()));
+            let stroke = path.stroke().and_then(|stroke| {
+                path.data()
+                    .stroke(&stroke.to_tiny_skia(), 1.0)
+                    .and_then(placed)
+            });
+            match (fill, stroke) {
+                (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
+                    a.left().min(b.left()),
+                    a.top().min(b.top()),
+                    a.right().max(b.right()),
+                    a.bottom().max(b.bottom()),
+                ),
+                (a, b) => a.or(b),
             }
-            other => add(Some(other.abs_bounding_box())),
         }
-    }
-    bounds
+        other => Some(other.abs_bounding_box()),
+    })
 }
 
 /// Bounds of the content without stroke width; empty groups do not count.
@@ -1956,23 +1953,7 @@ fn ink_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
 /// contours lie exactly on top of each other and "Doppelte Linien
 /// entfernen" cuts them once.
 fn content_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
-    let mut bounds: Option<tiny_skia::Rect> = None;
-    for node in group.children() {
-        let b = match node {
-            usvg::Node::Group(g) => content_bounds(g),
-            other => Some(other.abs_bounding_box()),
-        };
-        bounds = match (bounds, b) {
-            (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
-                a.left().min(b.left()),
-                a.top().min(b.top()),
-                a.right().max(b.right()),
-                a.bottom().max(b.bottom()),
-            ),
-            (a, b) => a.or(b),
-        };
-    }
-    bounds
+    svg::visible_union(group, &|node| Some(node.abs_bounding_box()))
 }
 
 fn parts(project: &Project) -> Result<Parts, ComposeError> {
@@ -2021,6 +2002,12 @@ fn part_candidates<'a, 'input>(
 ) -> Vec<roxmltree::Node<'a, 'input>> {
     let mut candidates = Vec::new();
     for child in root.children().filter(|n| n.is_element()) {
+        // The drawing clipped to its canvas (svg_import::clip_to_canvas):
+        // its content counts as if it stood at the top level.
+        if crate::svg_import::is_canvas_clip(child) {
+            candidates.extend(part_candidates(child));
+            continue;
+        }
         let layer = child.tag_name().name() == "g"
             && child.attribute(("http://www.inkscape.org/namespaces/inkscape", "groupmode"))
                 == Some("layer");
@@ -2636,6 +2623,44 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_clipped_to_its_canvas_counts_only_what_is_shown() {
+        // Page 100×50 with two shapes; a third at x = 400 lies beyond the page.
+        let page = |extra: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/><circle cx="70" cy="25" r="10" fill="none" stroke="red"/>{extra}</svg>"#
+            )
+        };
+        let shown = page("");
+        let clipped = crate::svg_import::clip_to_canvas(&page(
+            r#"<rect x="400" y="10" width="20" height="20" fill="none" stroke="red"/>"#,
+        ))
+        .expect("reaches beyond the page");
+        // The frame for turning: the hidden object no longer widens it.
+        let frame = [0.0, 0.0, 100.0, 50.0];
+        let (a, b) = (
+            content_mm(&clipped, frame).unwrap(),
+            content_mm(&shown, frame).unwrap(),
+        );
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() < 1e-3, "{a:?} {b:?}");
+        }
+        // Nesting still sees the shapes one by one, inside the clip.
+        let project = |svg: String| Project {
+            svg,
+            width_mm: 100.0,
+            height_mm: 50.0,
+            ..Project::default()
+        };
+        // The hidden one draws nothing and is left out.
+        let nested = parts(&project(clipped)).unwrap().parts;
+        assert_eq!(nested.len(), 2);
+        assert!(nested.iter().all(|p| p.bounds[0] + p.bounds[2] < 100.0));
+        // A shape flush with the page edge is no reason to clip.
+        let flush = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><rect width="20" height="10" fill="none" stroke="red"/></svg>"#;
+        assert!(crate::svg_import::clip_to_canvas(flush).is_none());
+    }
+
+    #[test]
     fn reload_keeps_position_scale_and_rules() {
         let dir = std::env::temp_dir().join(format!("visicutr-reload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2981,11 +3006,13 @@ mod tests {
             height_mm: 10.0,
             ..Project::default()
         };
-        project.add_part(crate::project::Part {
-            name: "anderes".into(),
-            x_mm: 100.0,
-            ..project.active()
-        });
+        project
+            .add_part(crate::project::Part {
+                name: "anderes".into(),
+                x_mm: 100.0,
+                ..project.active()
+            })
+            .unwrap();
         let file = dir.join("schild.svg");
         std::fs::write(&file, drawing(30)).unwrap();
         let (updated, notes) = update_part(&project, &file, false).unwrap().unwrap();

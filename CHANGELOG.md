@@ -3,6 +3,14 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
+## Unveröffentlicht
+
+Korrekturen aus dem Audit von 1.0.4.
+
+- **Windows:** VisiCutR hat wieder 16 MB Stack für den Hauptthread. Eine
+  präparierte SVG mit einer langen `<use>`-Kette beendete das Programm beim
+  Öffnen.
+
 ## 1.0.4 – 01.12.2026
 
 Motive größer als der Bauraum, Kamera v3 und Korrekturen aus dem

@@ -268,6 +268,7 @@
   "Materialbibliothek …": "Libreria materiali …",
   "Materialname fehlt": "Nome materiale mancante",
   "Materialstärke muss nichtnegativ und endlich sein": "Lo spessore del materiale deve essere non negativo e finito",
+  "Mehr als {count} Bildverweise: Die übrigen Bilder wurden nicht eingebettet": "Più di {count} riferimenti a immagini: le altre immagini non sono state incorporate",
   "Mehrere Dateien auf einmal ablegen fügt sie nebeneinander ein": "Rilasciando più file insieme, vengono inseriti uno accanto all'altro",
   "Mindestens ein Lasercutter muss eingerichtet sein": "Deve essere configurato almeno un lasercutter",
   "Mit einer SVG beginnen": "Inizia con un SVG",

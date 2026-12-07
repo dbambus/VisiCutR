@@ -11,12 +11,15 @@ use crate::{i18n::tr, tr};
 use base64::Engine;
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// Largest single image file that is embedded.
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 /// Largest SVG after embedding; matches the limit of [`crate::svg::render`].
 pub const MAX_SVG_BYTES: usize = 20 * 1024 * 1024;
+/// Most image file references of one document that are looked up.
+const MAX_IMAGE_REFERENCES: usize = 1000;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -364,7 +367,8 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
             && node.tag_name().name() == "image"
             && node.tag_name().namespace() == Some(SVG_NS)
     });
-    for node in images {
+    let mut files = 0;
+    'images: for node in images {
         let absref = node.attribute((SODIPODI_NS, "absref"));
         for attribute in node.attributes() {
             if attribute.name() != "href" || !matches!(attribute.namespace(), None | Some(XLINK_NS))
@@ -373,17 +377,53 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
             }
             let href = attribute.value().trim();
             let shown = shorten(href);
-            let path = match find_image(href, &shown, absref, base_dir) {
+            let found = find_image(href, &shown, absref, base_dir);
+            // Each file reference costs file system calls and may add a
+            // warning: a small document must not cause millions of them.
+            if !matches!(found, Err(None)) {
+                files += 1;
+                if files > MAX_IMAGE_REFERENCES {
+                    warnings.push(tr!(
+                        "Mehr als {count} Bildverweise: Die übrigen Bilder wurden nicht eingebettet",
+                        count = MAX_IMAGE_REFERENCES
+                    ));
+                    break 'images;
+                }
+            }
+            let path = match found {
                 Ok(path) => path,
                 Err(warning) => {
                     warnings.extend(warning);
                     continue;
                 }
             };
-            let embedded = cache
-                .entry(path.clone())
-                .or_insert_with(|| data_uri(&path).map_err(|e| e.to_string()))
-                .clone();
+            let Some(range) = value_range(source, attribute.range()) else {
+                continue;
+            };
+            // Many spellings of one file (`a/../a.png`, case) are one entry,
+            // and a file that cannot fit is not even read.
+            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let too_large = || {
+                tr!(
+                    "Bild „{name}“ nicht eingebettet: Die SVG würde größer als 20 MB",
+                    name = shown
+                )
+            };
+            let room = MAX_SVG_BYTES.saturating_sub(length - range.len());
+            let embedded = match cache.get(&canonical) {
+                Some(embedded) => embedded.clone(),
+                None => {
+                    if std::fs::metadata(&canonical)
+                        .is_ok_and(|m| data_uri_len(m.len()) > room as u64)
+                    {
+                        warnings.push(too_large());
+                        continue;
+                    }
+                    let embedded = data_uri(&canonical).map_err(|e| e.to_string());
+                    cache.insert(canonical.clone(), embedded.clone());
+                    embedded
+                }
+            };
             let uri = match embedded {
                 Ok(uri) => uri,
                 Err(reason) => {
@@ -395,20 +435,12 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
                     continue;
                 }
             };
-            let Some(range) = value_range(source, attribute.range()) else {
-                continue;
-            };
-            let grown = length - range.len() + uri.len();
-            if grown > MAX_SVG_BYTES {
-                warnings.push(tr!(
-                    "Bild „{name}“ nicht eingebettet: Die SVG würde größer als 20 MB",
-                    name = shown
-                ));
+            if uri.len() > room {
+                warnings.push(too_large());
                 continue;
             }
-            length = grown;
+            length = length - range.len() + uri.len();
             edits.push((range, uri));
-            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             let inside = folder.as_ref().is_some_and(|f| canonical.starts_with(f));
             if !inside && reported.insert(canonical.clone()) {
                 warnings.push(tr!(
@@ -650,12 +682,24 @@ fn percent_decode(text: &str) -> Option<PathBuf> {
     }
 }
 
+/// The largest length of the `data:` URI for a file of `size` bytes.
+fn data_uri_len(size: u64) -> u64 {
+    "data:image/svg+xml;base64,".len() as u64 + size.div_ceil(3) * 4
+}
+
 fn data_uri(path: &Path) -> Result<String, SvgImportError> {
     let size = std::fs::metadata(path)?.len();
     if size > MAX_IMAGE_BYTES {
         return Err(SvgImportError::ImageTooLarge);
     }
-    let data = std::fs::read(path)?;
+    // The file may have grown since: read no more than allowed.
+    let mut data = Vec::with_capacity(size as usize);
+    std::fs::File::open(path)?
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(SvgImportError::ImageTooLarge);
+    }
     let svgz = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svgz"));
@@ -1020,6 +1064,39 @@ mod tests {
         let result = embed_external_images(&source, &dir.0);
         assert_eq!(result.svg, source);
         assert!(result.warnings[0].contains("10 MB"));
+    }
+
+    #[test]
+    fn many_spellings_of_one_large_image_stay_within_the_limit() {
+        let dir = TempDir::new("spellings");
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        // 6 MB: two copies fit into 20 MB, a third does not.
+        let mut big = red_png();
+        big.resize(6 * 1024 * 1024, 0);
+        std::fs::write(dir.0.join("big.png"), &big).unwrap();
+        let images: String = (0..200)
+            .map(|i| {
+                let href = match i % 3 {
+                    0 => "big.png".to_string(),
+                    1 => format!("sub/{}../big.png", "../sub/".repeat(i % 7)),
+                    _ => "./big.png".to_string(),
+                };
+                format!(r#"<image width="1" height="1" href="{href}"/>"#)
+            })
+            .collect();
+        let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{images}</svg>"#);
+        let result = embed_external_images(&source, &dir.0);
+        assert!(result.svg.len() <= MAX_SVG_BYTES);
+        assert_eq!(result.svg.matches("data:image/png").count(), 2);
+        let too_large = result.warnings.iter().filter(|w| w.contains("20 MB"));
+        assert_eq!(too_large.count(), 198);
+
+        // A small document cannot make the import look up files endlessly.
+        let images = r#"<image width="1" height="1" href="missing.png"/>"#.repeat(5000);
+        let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{images}</svg>"#);
+        let result = embed_external_images(&source, &dir.0);
+        assert_eq!(result.warnings.len(), MAX_IMAGE_REFERENCES + 1);
+        assert!(result.warnings.last().unwrap().contains("1000"));
     }
 
     #[test]

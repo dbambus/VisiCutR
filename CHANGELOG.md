@@ -21,6 +21,10 @@ Korrekturen aus dem Audit von 1.0.4.
   mehr als 64 MB Inhalt ergeben, wird mit einer Meldung abgelehnt. Bisher
   konnte eine kleine Datei das Programm minutenlang blockieren und
   Gigabytes an Speicher belegen.
+- **Bilder beim Import:** Verweist eine SVG viele Male auf dieselbe große
+  Bilddatei, wird sie nur einmal gelesen. Was nicht mehr in die 20 MB passt,
+  wird gar nicht erst gelesen. Mehr als 1000 Bildverweise werden nicht
+  nachgeschlagen.
 
 ## 1.0.4 – 01.12.2026
 

@@ -28,6 +28,12 @@ Korrekturen aus dem Audit von 1.0.4.
 - **Höchstens 1000 Teile je Projekt:** Projektdateien mit mehr Teilen
   werden abgelehnt. Gleiche Teile teilen sich in der Vorschau ein Bild,
   auch direkt nach dem Öffnen.
+- **Kameraserver:** Ohne Anmeldung beantwortet er nur noch Anfragen an eine
+  IP-Adresse, an `localhost` oder an einen mit `--allow-host NAME`
+  genannten Rechnernamen. Eine Website konnte sonst per DNS-Rebinding das
+  Kamerabild lesen. Wer den Server ohne Anmeldung im Netz betreibt und in
+  VisiCutR einen Rechnernamen als Kamera-URL eingetragen hat, ergänzt
+  `--allow-host` mit diesem Namen.
 
 ## 1.0.4 – 01.12.2026
 

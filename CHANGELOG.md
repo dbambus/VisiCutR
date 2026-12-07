@@ -7,6 +7,13 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
 
 Korrekturen aus dem Audit von 1.0.4.
 
+- **Nur Zeichenfläche heißt nur Zeichenfläche:** Ragt eine Zeichnung über
+  ihre Seite hinaus und wird „Nur Zeichenfläche“ gewählt, wird alles
+  außerhalb der Seite jetzt abgeschnitten. Bisher zeigte die Arbeitsfläche
+  nur die Seite, geschnitten und graviert wurde aber auch, was daneben lag.
+  Ein Objekt bündig am Seitenrand bleibt mit seiner ganzen Linie erhalten.
+  Dasselbe gilt beim Hinzufügen und beim Neu laden von Teilen. Drehen,
+  Anordnen und Verschachteln rechnen nur noch mit dem sichtbaren Teil.
 - **Windows:** VisiCutR hat wieder 16 MB Stack für den Hauptthread. Eine
   präparierte SVG mit einer langen `<use>`-Kette beendete das Programm beim
   Öffnen.

@@ -115,50 +115,10 @@ pub fn read_svg_file(path: &Path) -> Result<Imported, SvgImportError> {
 /// same SVG with the canvas grown to the whole drawing; `None` when
 /// everything lies inside. Scale and position of the drawing are unchanged.
 pub fn fit_to_content(source: &str) -> Option<String> {
-    use resvg::usvg;
-    crate::svg::check_nesting(source).ok()?;
-    let tree = usvg::Tree::from_str(source, &crate::svg::options()).ok()?;
-    let bbox = tree.root().abs_stroke_bounding_box();
-    let canvas = tree.size();
-    let tolerance = 0.5;
-    if !(bbox.width() > 0.0 || bbox.height() > 0.0)
-        || (bbox.left() >= -tolerance
-            && bbox.top() >= -tolerance
-            && bbox.right() <= canvas.width() + tolerance
-            && bbox.bottom() <= canvas.height() + tolerance)
-    {
-        return None;
-    }
-    let doc = roxmltree::Document::parse_with_options(
-        source,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .ok()?;
+    let (bbox, canvas) = overflow(source)?;
+    let doc = parse_root(source)?;
     let root = doc.root_element();
-    let view_box: Option<Vec<f32>> = root.attribute("viewBox").map(|v| {
-        v.split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|t| !t.is_empty())
-            .filter_map(|t| t.parse().ok())
-            .collect()
-    });
-    // Canvas pixels → user units of the document (default `xMidYMid meet`).
-    let (scale, origin, offset) = match view_box.as_deref() {
-        Some(&[x, y, w, h]) if w > 0.0 && h > 0.0 => {
-            let scale = (canvas.width() / w).min(canvas.height() / h);
-            (
-                scale,
-                [x, y],
-                [
-                    (canvas.width() - w * scale) / 2.0,
-                    (canvas.height() - h * scale) / 2.0,
-                ],
-            )
-        }
-        _ => (1.0, [0.0, 0.0], [0.0, 0.0]),
-    };
+    let (scale, origin, offset) = user_units(root, canvas);
     let x = origin[0] + (bbox.left() - offset[0]) / scale;
     let y = origin[1] + (bbox.top() - offset[1]) / scale;
     let (w, h) = (bbox.width() / scale, bbox.height() / scale);
@@ -204,6 +164,165 @@ pub fn fit_to_content(source: &str) -> Option<String> {
         tag,
         &source[tag_end..]
     ))
+}
+
+/// If the drawing reaches beyond the canvas, the same SVG with everything
+/// clipped to the canvas („Nur Zeichenfläche“); `None` when everything lies
+/// inside. The workspace only ever shows the canvas, so without this the
+/// laser would also cut and engrave objects no one sees. The objects and
+/// their numbers stay; a `clipPath` around them is honoured by cutting
+/// (`geometry`), engraving (resvg) and the content bounds.
+///
+/// The clip reaches beyond the canvas by half the widest stroke: an object
+/// flush with the edge keeps its outline whole (a cut line exactly on the
+/// clip edge could otherwise lose that side), and only drawings that really
+/// reach further out are clipped at all.
+pub fn clip_to_canvas(source: &str) -> Option<String> {
+    use resvg::usvg;
+    crate::svg::check_nesting(source).ok()?;
+    let tree = usvg::Tree::from_str(source, &crate::svg::options()).ok()?;
+    let canvas = tree.size();
+    let margin = widest_half_stroke(tree.root()) + 0.5;
+    let bbox = crate::svg::visible_stroke_bounds(tree.root())?;
+    let outside = (bbox.width() > 0.0 || bbox.height() > 0.0)
+        && (bbox.left() < -margin
+            || bbox.top() < -margin
+            || bbox.right() > canvas.width() + margin
+            || bbox.bottom() > canvas.height() + margin);
+    if !outside {
+        return None;
+    }
+    let doc = parse_root(source)?;
+    let root = doc.root_element();
+    // Inserted elements are unprefixed; elsewhere they would not be SVG.
+    if root.tag_name().namespace() != Some(SVG_NS)
+        || root.lookup_namespace_uri(None) != Some(SVG_NS)
+    {
+        return None;
+    }
+    let (scale, origin, offset) = user_units(root, canvas);
+    let range = root.range();
+    let content_start = crate::svg_edit::start_tag_end(source, range.start)?;
+    if source[..content_start].ends_with("/>") {
+        return None;
+    }
+    let content_end = range.start + source[range.start..range.end].rfind("</")?;
+    let mut id = CANVAS_CLIP.to_owned();
+    while source.contains(&id) {
+        id.push('-');
+    }
+    let clip = format!(
+        r#"<clipPath id="{id}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath><g clip-path="url(#{id})">"#,
+        origin[0] - (offset[0] + margin) / scale,
+        origin[1] - (offset[1] + margin) / scale,
+        (canvas.width() + 2.0 * margin) / scale,
+        (canvas.height() + 2.0 * margin) / scale
+    );
+    Some(format!(
+        "{}{clip}{}</g>{}",
+        &source[..content_start],
+        &source[content_start..content_end],
+        &source[content_end..]
+    ))
+}
+
+/// The drawing for a part: with `whole` the canvas grown around everything
+/// ([`fit_to_content`]), otherwise everything beyond the canvas clipped
+/// ([`clip_to_canvas`]). Unchanged when everything lies inside.
+pub fn frame_drawing(svg: String, whole: bool) -> String {
+    let framed = if whole {
+        fit_to_content(&svg)
+    } else {
+        clip_to_canvas(&svg)
+    };
+    framed.unwrap_or(svg)
+}
+
+/// Half the widest stroke in canvas pixels.
+fn widest_half_stroke(group: &resvg::usvg::Group) -> f32 {
+    use resvg::usvg::Node;
+    group.children().iter().fold(0.0, |widest, node| {
+        let half = match node {
+            Node::Group(g) => widest_half_stroke(g),
+            Node::Text(text) => widest_half_stroke(text.flattened()),
+            Node::Path(path) => path.stroke().map_or(0.0, |stroke| {
+                let t = path.abs_transform();
+                let scale = (t.sx * t.sy - t.kx * t.ky).abs().sqrt();
+                stroke.width().get() * scale / 2.0
+            }),
+            Node::Image(_) => 0.0,
+        };
+        widest.max(half)
+    })
+}
+
+/// Id (prefix) of the clip path [`clip_to_canvas`] adds.
+const CANVAS_CLIP: &str = "visicutr-zeichenflaeche";
+
+/// The group [`clip_to_canvas`] puts around the drawing.
+pub(crate) fn is_canvas_clip(node: roxmltree::Node<'_, '_>) -> bool {
+    node.tag_name().name() == "g"
+        && node
+            .attribute("clip-path")
+            .is_some_and(|c| c.starts_with(&format!("url(#{CANVAS_CLIP}")))
+}
+
+/// Stroke bounds of the drawing and the canvas size in pixels, when the
+/// drawing reaches beyond the canvas by more than half a pixel.
+fn overflow(source: &str) -> Option<(resvg::usvg::Rect, resvg::usvg::Size)> {
+    use resvg::usvg;
+    crate::svg::check_nesting(source).ok()?;
+    let tree = usvg::Tree::from_str(source, &crate::svg::options()).ok()?;
+    // Objects hidden by a clip path (a drawing already clipped to its
+    // canvas) do not count.
+    let bbox = crate::svg::visible_stroke_bounds(tree.root())?;
+    let canvas = tree.size();
+    let tolerance = 0.5;
+    let outside = (bbox.width() > 0.0 || bbox.height() > 0.0)
+        && (bbox.left() < -tolerance
+            || bbox.top() < -tolerance
+            || bbox.right() > canvas.width() + tolerance
+            || bbox.bottom() > canvas.height() + tolerance);
+    outside.then_some((bbox, canvas))
+}
+
+fn parse_root(source: &str) -> Option<roxmltree::Document<'_>> {
+    roxmltree::Document::parse_with_options(
+        source,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+/// Canvas pixels → user units of the document (default `xMidYMid meet`):
+/// scale, viewBox origin and the offset of the viewBox on the canvas.
+fn user_units(
+    root: roxmltree::Node<'_, '_>,
+    canvas: resvg::usvg::Size,
+) -> (f32, [f32; 2], [f32; 2]) {
+    let view_box: Option<Vec<f32>> = root.attribute("viewBox").map(|v| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .filter_map(|t| t.parse().ok())
+            .collect()
+    });
+    match view_box.as_deref() {
+        Some(&[x, y, w, h]) if w > 0.0 && h > 0.0 => {
+            let scale = (canvas.width() / w).min(canvas.height() / h);
+            (
+                scale,
+                [x, y],
+                [
+                    (canvas.width() - w * scale) / 2.0,
+                    (canvas.height() - h * scale) / 2.0,
+                ],
+            )
+        }
+        _ => (1.0, [0.0, 0.0], [0.0, 0.0]),
+    }
 }
 
 /// Replaces `href`/`xlink:href` of `<image>` elements that point to local files
@@ -608,6 +727,27 @@ mod tests {
         assert!(fit_to_content(&fitted).is_none());
         let inside = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
         assert!(fit_to_content(inside).is_none());
+    }
+
+    #[test]
+    fn clip_to_canvas_hides_what_lies_beyond_the_canvas() {
+        // Page 100×50 mm; one rectangle inside, one at x = 150 outside.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/><rect id="draussen" x="150" y="10" width="20" height="20" fill="none" stroke="red"/></svg>"#;
+        let clipped = clip_to_canvas(svg).expect("drawing leaves the canvas");
+        // Same objects, same numbers: the clip is no object of its own.
+        assert_eq!(
+            crate::selection::objects(&clipped).unwrap().len(),
+            crate::selection::objects(svg).unwrap().len()
+        );
+        // Nothing beyond the canvas any more, so asking again changes nothing.
+        assert!(clip_to_canvas(&clipped).is_none(), "{clipped}");
+        assert!(fit_to_content(&clipped).is_none(), "{clipped}");
+        let tree = resvg::usvg::Tree::from_str(&clipped, &crate::svg::options()).unwrap();
+        let visible = crate::svg::visible_stroke_bounds(tree.root()).unwrap();
+        let canvas = tree.size();
+        assert!(visible.right() <= canvas.width() + 0.01, "{visible:?}");
+        let inside = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
+        assert!(clip_to_canvas(inside).is_none());
     }
 
     use super::*;

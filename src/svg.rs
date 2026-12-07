@@ -504,6 +504,64 @@ fn editor_dpi(source: &str) -> f32 {
     }
 }
 
+/// Bounds of a group's `clip-path` in canvas pixels, `None` without one.
+/// usvg leaves clip paths out of every bounding box, so the bounds of what
+/// is drawn are cut down with this (see [`visible_union`]); a drawing clipped
+/// to its canvas ([`crate::svg_import::clip_to_canvas`]) then no longer
+/// counts the hidden objects. The clip lies in the group's user space.
+pub(crate) fn clip_rect(group: &usvg::Group) -> Option<tiny_skia::Rect> {
+    let clip = group.clip_path()?;
+    let local = clip.root().abs_bounding_box();
+    local.transform(group.abs_transform().pre_concat(clip.transform()))
+}
+
+/// Union of `leaf` over everything drawn below `group` (groups are walked,
+/// every other node is a leaf), each leaf cut down to the clip paths of its
+/// groups. usvg leaves clip paths out of its bounding boxes.
+pub(crate) fn visible_union(
+    group: &usvg::Group,
+    leaf: &dyn Fn(&usvg::Node) -> Option<tiny_skia::Rect>,
+) -> Option<tiny_skia::Rect> {
+    fn walk(
+        group: &usvg::Group,
+        clip: Option<tiny_skia::Rect>,
+        leaf: &dyn Fn(&usvg::Node) -> Option<tiny_skia::Rect>,
+    ) -> Option<tiny_skia::Rect> {
+        let clip = match (group.clip_path().is_some(), clip) {
+            (false, clip) => clip,
+            // A clip path that shows nothing hides everything below it.
+            (true, None) => Some(clip_rect(group)?),
+            (true, Some(outer)) => Some(clip_rect(group)?.intersect(&outer)?),
+        };
+        let mut bounds: Option<tiny_skia::Rect> = None;
+        for node in group.children() {
+            let b = match node {
+                usvg::Node::Group(g) => walk(g, clip, leaf),
+                other => leaf(other).and_then(|r| match clip {
+                    Some(c) => r.intersect(&c),
+                    None => Some(r),
+                }),
+            };
+            bounds = match (bounds, b) {
+                (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
+                    a.left().min(b.left()),
+                    a.top().min(b.top()),
+                    a.right().max(b.right()),
+                    a.bottom().max(b.bottom()),
+                ),
+                (a, b) => a.or(b),
+            };
+        }
+        bounds
+    }
+    walk(group, None, leaf)
+}
+
+/// Stroke bounds of what is drawn in canvas pixels, clip paths included.
+pub(crate) fn visible_stroke_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
+    visible_union(group, &|node| Some(node.abs_stroke_bounding_box()))
+}
+
 /// usvg options shared by preview, engraving, cutting and the mapping.
 pub fn options() -> usvg::Options<'static> {
     // Embedded projects must remain portable: external resources are not resolved.

@@ -1842,7 +1842,11 @@ impl VisiCutR {
             if let Some(whole) = visicut_core::svg_import::fit_to_content(&imported.svg) {
                 match self.fit_policy {
                     Some(true) => imported.svg = whole,
-                    Some(false) => {}
+                    // Nur die Zeichenfläche: was außerhalb liegt, zeigt die
+                    // Arbeitsfläche nicht und wird deshalb auch nicht gelasert.
+                    Some(false) => {
+                        imported.svg = visicut_core::svg_import::frame_drawing(imported.svg, false)
+                    }
                     None => {
                         self.pending.import = Some(PendingImport {
                             paths: vec![path.to_owned()],

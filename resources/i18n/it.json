@@ -1115,5 +1115,9 @@
   "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "La propria libreria dei materiali viene sostituita da quella predefinita FAU. Quella salvata resta come materials.json.bak nella cartella delle impostazioni.",
   "FAU-Materialbibliothek wiederherstellen?": "Ripristinare la libreria dei materiali FAU?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Le modifiche non salvate alla libreria andranno perse.",
-  "Wiederherstellen": "Ripristina"
+  "Wiederherstellen": "Ripristina",
+  "{count} Objekte gewählt:": "{count} oggetti selezionati:",
+  "Zuordnen": "Assegna",
+  "Auswahl aufheben": "Deseleziona",
+  "Mehrere Objekte wählen: ⌘/Strg-Klick oder Shift-Klick auf die Namen.": "Selezionare più oggetti: ⌘/Ctrl-clic o Maiusc-clic sui nomi."
 }

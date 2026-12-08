@@ -1115,5 +1115,9 @@
   "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "Votre bibliothèque de matériaux est remplacée par celle de la FAU. La vôtre, enregistrée, est conservée sous materials.json.bak dans le dossier des paramètres.",
   "FAU-Materialbibliothek wiederherstellen?": "Restaurer la bibliothèque de matériaux FAU ?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Les modifications non enregistrées de la bibliothèque seront perdues.",
-  "Wiederherstellen": "Restaurer"
+  "Wiederherstellen": "Restaurer",
+  "{count} Objekte gewählt:": "{count} objets sélectionnés :",
+  "Zuordnen": "Attribuer",
+  "Auswahl aufheben": "Désélectionner",
+  "Mehrere Objekte wählen: ⌘/Strg-Klick oder Shift-Klick auf die Namen.": "Sélectionner plusieurs objets : ⌘/Ctrl-clic ou Maj-clic sur les noms."
 }

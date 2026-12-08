@@ -29,8 +29,6 @@ const HAIRLINE_MM: f32 = 0.1;
 
 /// Largest edge of a page preview in pixels.
 const PREVIEW_PIXELS: f32 = 180.0;
-/// Pages with a preview; further pages are offered without one.
-pub const MAX_PREVIEWS: usize = 60;
 
 /// Page chosen per PDF file (0-based). Kept for the session, so reloading a
 /// part reads the same page again.
@@ -57,60 +55,142 @@ pub fn is_pdf(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
-/// One page of a PDF, for choosing the page to import.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct PdfPage {
+/// Pages with a preview; further pages are offered without one.
+pub const MAX_PREVIEWS: usize = 100;
+/// Pages whose previews are drawn in one worker process. A page that ends
+/// the worker (memory, time) only costs the previews of its batch, which
+/// are then drawn one by one.
+pub const PREVIEW_BATCH: usize = 8;
+/// Time for one batch of previews and for one single preview.
+const PREVIEW_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Largest PNG accepted from the worker (a 180 px preview is far smaller).
+pub const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+
+/// Size of one PDF page in millimetres; always finite and positive.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PdfPageSize {
     pub width_mm: f32,
     pub height_mm: f32,
-    /// Preview as PNG (white background, longest edge
-    /// [`PREVIEW_PIXELS`]); `None` beyond [`MAX_PREVIEWS`] or if the page
-    /// could not be drawn.
-    pub png: Option<Vec<u8>>,
 }
 
-/// Size and preview of every page of the PDF at `path`, read in the import
-/// worker like the import itself.
-pub fn pdf_pages(path: &Path) -> Result<Vec<PdfPage>, ImportError> {
-    use super::worker::{Job, Output};
-    if std::fs::metadata(path)?.len() > super::MAX_FILE_BYTES {
-        return Err(ImportError::FileTooLarge);
-    }
-    let data = std::fs::read(path).map_err(ImportError::PdfUnreadable)?;
-    check_pdf_header(&data)?;
-    match Job::pdf_pages(&data).run(super::worker::PDF_TIME_LIMIT)? {
-        Output::Pages(pages) => Ok(pages),
-        _ => Err(ImportError::WorkerAborted),
+impl PdfPageSize {
+    /// Values a broken file may give (NaN, infinite, zero, negative,
+    /// absurdly large) become A4.
+    fn sanitized(self) -> Self {
+        const LIMIT_MM: f32 = 100_000.0;
+        let valid = |mm: f32| mm.is_finite() && mm > 0.0 && mm < LIMIT_MM;
+        if valid(self.width_mm) && valid(self.height_mm) {
+            self
+        } else {
+            Self {
+                width_mm: 210.0,
+                height_mm: 297.0,
+            }
+        }
     }
 }
 
-/// [`pdf_pages`] in this process.
-pub(super) fn pages_here(data: Vec<u8>) -> Result<Vec<PdfPage>, ImportError> {
-    std::panic::catch_unwind(move || pages_unchecked(data))
-        .unwrap_or_else(|_| Err(ImportError::PdfDamaged))
+/// A PDF file read for choosing a page: its pages' sizes come at once,
+/// previews in batches ([`PdfPages::previews`]). Everything that interprets
+/// the file runs in the import worker.
+pub struct PdfPages {
+    data: Vec<u8>,
+    pub sizes: Vec<PdfPageSize>,
 }
 
-fn pages_unchecked(data: Vec<u8>) -> Result<Vec<PdfPage>, ImportError> {
+impl PdfPages {
+    pub fn open(path: &Path) -> Result<Self, ImportError> {
+        use super::worker::{Job, Output};
+        if std::fs::metadata(path)?.len() > super::MAX_FILE_BYTES {
+            return Err(ImportError::FileTooLarge);
+        }
+        let data = std::fs::read(path).map_err(ImportError::PdfUnreadable)?;
+        check_pdf_header(&data)?;
+        match Job::pdf_page_sizes(&data).run(super::worker::PDF_TIME_LIMIT)? {
+            Output::PageSizes(sizes) => Ok(Self {
+                data,
+                sizes: sizes.into_iter().map(PdfPageSize::sanitized).collect(),
+            }),
+            _ => Err(ImportError::WorkerAborted),
+        }
+    }
+
+    /// Previews (PNG, white background, longest edge [`PREVIEW_PIXELS`]) of
+    /// the pages `first..first + count`; `None` for a page that could not
+    /// be drawn within the worker's memory and time. Never fails as a
+    /// whole: a batch that ends the worker is drawn again page by page.
+    pub fn previews(&self, first: usize, count: usize) -> Vec<Option<Vec<u8>>> {
+        let count = count.min(self.sizes.len().saturating_sub(first));
+        match self.run_previews(first, count) {
+            Some(batch) => batch,
+            None if count > 1 => (first..first + count)
+                .map(|page| {
+                    self.run_previews(page, 1)
+                        .and_then(|mut one| one.pop().flatten())
+                })
+                .collect(),
+            None => vec![None; count],
+        }
+    }
+
+    fn run_previews(&self, first: usize, count: usize) -> Option<Vec<Option<Vec<u8>>>> {
+        use super::worker::{Job, Output};
+        match Job::pdf_previews(&self.data, first, count).run(PREVIEW_TIME_LIMIT) {
+            Ok(Output::Previews(previews)) if previews.len() == count => Some(
+                previews
+                    .into_iter()
+                    .map(|png| png.filter(|png| png.len() <= MAX_PREVIEW_BYTES))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// Page sizes (as [`PdfPageSize`], possibly invalid) in this process.
+pub(super) fn page_sizes_here(data: Vec<u8>) -> Result<Vec<PdfPageSize>, ImportError> {
+    std::panic::catch_unwind(move || {
+        let pdf = open(data)?;
+        Ok(pdf
+            .pages()
+            .iter()
+            .map(|page| {
+                let (width_pt, height_pt) = page.render_dimensions();
+                PdfPageSize {
+                    width_mm: width_pt * MM_PER_PT,
+                    height_mm: height_pt * MM_PER_PT,
+                }
+            })
+            .collect())
+    })
+    .unwrap_or_else(|_| Err(ImportError::PdfDamaged))
+}
+
+/// Previews of pages `first..first + count` in this process.
+pub(super) fn previews_here(
+    data: Vec<u8>,
+    first: usize,
+    count: usize,
+) -> Result<Vec<Option<Vec<u8>>>, ImportError> {
     let pdf = open(data)?;
+    let pages = pdf.pages();
     let cache = hayro_svg::RenderCache::new();
     let settings = InterpreterSettings::default();
-    Ok(pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .map(|(index, page)| {
-            let (width_pt, height_pt) = page.render_dimensions();
-            let png = (index < MAX_PREVIEWS)
-                .then(|| {
-                    let svg = hayro_svg::convert(page, &cache, &settings, &Default::default());
-                    let svg = postprocess(&svg, width_pt, height_pt).ok()?;
-                    preview_png(&svg)
-                })
-                .flatten();
-            PdfPage {
-                width_mm: width_pt * MM_PER_PT,
-                height_mm: height_pt * MM_PER_PT,
-                png,
-            }
+    Ok((first..first.saturating_add(count))
+        .map(|index| {
+            let page = pages.get(index)?;
+            // A panic costs only this page's preview.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (width_pt, height_pt) = page.render_dimensions();
+                let svg = hayro_svg::convert(page, &cache, &settings, &Default::default());
+                if svg.len() > crate::svg_import::MAX_SVG_BYTES {
+                    return None;
+                }
+                let svg = postprocess(&svg, width_pt, height_pt).ok()?;
+                preview_png(&svg)
+            }))
+            .ok()
+            .flatten()
         })
         .collect())
 }
@@ -124,6 +204,9 @@ fn preview_png(svg: &str) -> Option<Vec<u8>> {
     let tree = resvg::usvg::Tree::from_str(svg, &crate::svg::options()).ok()?;
     let size = tree.size();
     let scale = PREVIEW_PIXELS / size.width().max(size.height());
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
     let width = (size.width() * scale).round().max(1.0) as u32;
     let height = (size.height() * scale).round().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;

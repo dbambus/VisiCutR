@@ -9,8 +9,9 @@ mod error;
 mod gcode;
 mod pdf;
 pub use pdf::{
-    MAX_PREVIEWS as MAX_PDF_PREVIEWS, PdfPage, allow_ghostscript_for_postscript, choose_pdf_page,
-    is_pdf, pdf_pages,
+    MAX_PREVIEW_BYTES as MAX_PDF_PREVIEW_BYTES, MAX_PREVIEWS as MAX_PDF_PREVIEWS,
+    PREVIEW_BATCH as PDF_PREVIEW_BATCH, PdfPageSize, PdfPages, allow_ghostscript_for_postscript,
+    choose_pdf_page, is_pdf,
 };
 mod plf;
 mod raster;

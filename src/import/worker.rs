@@ -153,9 +153,15 @@ pub(super) enum Job {
         /// 0-based page chosen by the user; `None`: the first page.
         page: Option<usize>,
     },
-    /// Sizes and previews of all pages; the PDF file, base64-encoded.
-    PdfPages {
+    /// Sizes of all pages; the PDF file, base64-encoded.
+    PdfPageSizes {
         data: String,
+    },
+    /// Previews of the pages `first..first + count`.
+    PdfPreviews {
+        data: String,
+        first: usize,
+        count: usize,
     },
 }
 
@@ -164,7 +170,8 @@ pub(super) enum Output {
     Drawing(plf::Drawing),
     Rendered(plf::Rendered),
     Drawn { svg: String, warnings: Vec<String> },
-    Pages(Vec<super::pdf::PdfPage>),
+    PageSizes(Vec<super::pdf::PdfPageSize>),
+    Previews(Vec<Option<Vec<u8>>>),
 }
 
 impl Job {
@@ -175,9 +182,17 @@ impl Job {
         }
     }
 
-    pub(super) fn pdf_pages(data: &[u8]) -> Self {
-        Job::PdfPages {
+    pub(super) fn pdf_page_sizes(data: &[u8]) -> Self {
+        Job::PdfPageSizes {
             data: base64::engine::general_purpose::STANDARD.encode(data),
+        }
+    }
+
+    pub(super) fn pdf_previews(data: &[u8], first: usize, count: usize) -> Self {
+        Job::PdfPreviews {
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+            first,
+            count,
         }
     }
 
@@ -200,11 +215,17 @@ impl Job {
                     warnings: imported.warnings,
                 })
             }
-            Job::PdfPages { data } => {
+            Job::PdfPageSizes { data } => {
                 let data = base64::engine::general_purpose::STANDARD
                     .decode(data)
                     .map_err(|e| ImportError::Encoding(e.to_string()))?;
-                super::pdf::pages_here(data).map(Output::Pages)
+                super::pdf::page_sizes_here(data).map(Output::PageSizes)
+            }
+            Job::PdfPreviews { data, first, count } => {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|e| ImportError::Encoding(e.to_string()))?;
+                super::pdf::previews_here(data, first, count).map(Output::Previews)
             }
         }
     }

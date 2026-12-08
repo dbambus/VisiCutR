@@ -1506,10 +1506,8 @@ impl VisiCutR {
             && !pdfs.is_empty()
             && !matches!(then, Deferred::Reload)
         {
-            match page_choice_ui::PageChoice::start(ctx, pdfs, then) {
-                Ok(choice) => self.background.page_choice = Some(choice),
-                Err(e) => self.report(e.to_string()),
-            }
+            self.background.page_choice = Some(page_choice_ui::PageChoice::new(pdfs, then));
+            ctx.request_repaint();
             return true;
         }
         let (sender, result) = std::sync::mpsc::channel();

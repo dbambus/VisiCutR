@@ -6,6 +6,7 @@ mod form;
 mod jobs_ui;
 mod object_bar;
 mod open_files;
+mod page_choice_ui;
 mod parameters_ui;
 mod preview_ui;
 mod remnant_ui;
@@ -920,6 +921,10 @@ struct Background {
     /// Lasercutter, Material und Senden aus der Befehlszeile; warten, bis
     /// die Dateien geöffnet sind.
     launch_options: Option<instance::Options>,
+    /// Rückfrage, welche Seite mehrseitiger PDF-Dateien importiert wird.
+    page_choice: Option<page_choice_ui::PageChoice<Deferred>>,
+    /// Die Seiten sind gewählt: `read_first` fragt nicht noch einmal.
+    pages_chosen: bool,
 }
 
 /// Statuszeile und Hinweisdialog.
@@ -1099,6 +1104,8 @@ impl VisiCutR {
                 after_preview: None,
                 parameters: None,
                 launch_options: None,
+                page_choice: None,
+                pages_chosen: false,
             },
             devices,
             jobs,
@@ -1470,6 +1477,7 @@ impl VisiCutR {
 
     fn modal_open(&self) -> bool {
         self.background.reading.is_some()
+            || self.background.page_choice.is_some()
             || self.messages.alert.is_some()
             || self.pending.asking()
             || self.pending.import.is_some()
@@ -1483,8 +1491,25 @@ impl VisiCutR {
         if import::is_prefetched(paths.iter().map(PathBuf::as_path)) {
             return false;
         }
-        if self.background.reading.is_some() {
+        if self.background.reading.is_some() || self.background.page_choice.is_some() {
             self.messages.status = tr("Bitte warten, bis die Dateien gelesen sind").into();
+            return true;
+        }
+        // Mehrseitige PDF-Dateien: erst die Seite wählen lassen. Neu laden
+        // liest die zuletzt gewählte Seite.
+        let pdfs: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| import::is_pdf(p))
+            .cloned()
+            .collect();
+        if !std::mem::take(&mut self.background.pages_chosen)
+            && !pdfs.is_empty()
+            && !matches!(then, Deferred::Reload)
+        {
+            match page_choice_ui::PageChoice::start(ctx, pdfs, then) {
+                Ok(choice) => self.background.page_choice = Some(choice),
+                Err(e) => self.report(e.to_string()),
+            }
             return true;
         }
         let (sender, result) = std::sync::mpsc::channel();
@@ -1535,6 +1560,13 @@ impl VisiCutR {
         };
         import::install(prefetched);
         let fit_policy = std::mem::replace(&mut self.fit_policy, fit_policy);
+        self.resume(ctx, then);
+        self.fit_policy = fit_policy;
+        import::uninstall();
+    }
+
+    /// Setzt einen aufgeschobenen Import fort.
+    fn resume(&mut self, ctx: &egui::Context, then: Deferred) {
         match then {
             // Mit Rückfrage, falls inzwischen ungesicherte Änderungen entstanden.
             // Neue Rückfrage nur, wenn inzwischen ungesicherte Änderungen
@@ -1548,8 +1580,29 @@ impl VisiCutR {
             Deferred::Request(request) => self.open_request(ctx, request),
             Deferred::Reload => self.reload(ctx),
         }
-        self.fit_policy = fit_policy;
-        import::uninstall();
+    }
+
+    /// Fragt nach der Seite mehrseitiger PDF-Dateien; danach geht der
+    /// Import weiter.
+    fn page_choice_dialog(&mut self, ctx: &egui::Context) {
+        let Some(choice) = self.background.page_choice.as_mut() else {
+            return;
+        };
+        match choice.show(ctx) {
+            page_choice_ui::Answer::Open => {}
+            page_choice_ui::Answer::Cancel => {
+                self.background.page_choice = None;
+                self.cancel_execute();
+                self.messages.status = tr("Import abgebrochen").into();
+            }
+            page_choice_ui::Answer::Done => {
+                if let Some(choice) = self.background.page_choice.take() {
+                    self.background.pages_chosen = true;
+                    self.resume(ctx, choice.then);
+                    self.background.pages_chosen = false;
+                }
+            }
+        }
     }
 
     fn reset_project(&mut self) {
@@ -5312,6 +5365,8 @@ impl VisiCutR {
             self.engrave_trim_dialog(ctx);
         } else if self.pending.send.is_some() {
             self.send_dialog(ctx);
+        } else if self.background.page_choice.is_some() {
+            self.page_choice_dialog(ctx);
         } else {
             self.reading_dialog(ctx);
         }
@@ -5970,7 +6025,13 @@ impl VisiCutR {
 
     #[cfg(feature = "screenshot")]
     fn capture(&mut self, ctx: &egui::Context) {
-        let computing = self.preview.computing() || self.background.reading.is_some();
+        let computing = self.preview.computing()
+            || self.background.reading.is_some()
+            || self
+                .background
+                .page_choice
+                .as_ref()
+                .is_some_and(page_choice_ui::PageChoice::probing);
         let Some((path, frames)) = &mut self.capture else {
             return;
         };

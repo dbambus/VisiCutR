@@ -582,7 +582,7 @@
   "PDF enthält Masken; Masken lassen sich nicht schneiden, zum Schneiden vorher in echte Pfade umwandeln": "PDF contains masks; masks cannot be cut, convert them to real paths before cutting",
   "PDF enthält eine nicht unterstützte Schrift; Text fehlt eventuell": "PDF contains an unsupported font; text may be missing",
   "PDF enthält keine Seiten": "PDF contains no pages",
-  "PDF enthält {count} Seiten; nur Seite 1 wurde importiert": "PDF contains {count} pages; only page 1 was imported",
+  "PDF enthält {count} Seiten; Seite {page} wurde importiert": "PDF contains {count} pages; page {page} was imported",
   "PDF ist beschädigt und konnte nicht gelesen werden": "PDF is damaged and could not be read",
   "PDF ist verschlüsselt oder passwortgeschützt; bitte eine ungeschützte Kopie speichern": "PDF is encrypted or password-protected; please save an unprotected copy",
   "PDF konnte nicht gelesen werden: {error}": "PDF could not be read: {error}",
@@ -1115,5 +1115,13 @@
   "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "Your own material library is replaced by the FAU default. The saved own library is kept as materials.json.bak in the settings folder.",
   "FAU-Materialbibliothek wiederherstellen?": "Restore the FAU material library?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Unsaved changes to the library will be lost.",
-  "Wiederherstellen": "Restore"
+  "Wiederherstellen": "Restore",
+  "PDF-Seiten werden gelesen …": "Reading PDF pages …",
+  "Welche Seite importieren?": "Which page to import?",
+  "„{name}“ hat {count} Seiten; importiert wird eine davon.": "“{name}” has {count} pages; one of them is imported.",
+  "Vorschau nur für die ersten {count} Seiten": "Preview only for the first {count} pages",
+  "Seite {page} importieren": "Import page {page}",
+  "Seite {page}": "Page {page}",
+  "keine Vorschau": "no preview",
+  "Import abgebrochen": "Import cancelled"
 }

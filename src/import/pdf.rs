@@ -17,8 +17,9 @@ use super::{ImportError, Imported, eps};
 use crate::{i18n::tr, tr};
 use hayro_svg::hayro_interpret::{InterpreterSettings, InterpreterWarning};
 use hayro_svg::hayro_syntax::{LoadPdfError, Pdf, PdfData};
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Millimetres per PostScript point.
 const MM_PER_PT: f32 = 25.4 / 72.0;
@@ -26,9 +27,118 @@ const MM_PER_PT: f32 = 25.4 / 72.0;
 /// render"), which SVG would not draw at all.
 const HAIRLINE_MM: f32 = 0.1;
 
+/// Largest edge of a page preview in pixels.
+const PREVIEW_PIXELS: f32 = 180.0;
+/// Pages with a preview; further pages are offered without one.
+pub const MAX_PREVIEWS: usize = 60;
+
+/// Page chosen per PDF file (0-based). Kept for the session, so reloading a
+/// part reads the same page again.
+static CHOSEN_PAGES: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
+
+/// Imports page `page` (0-based) of the PDF at `path` from now on.
+pub fn choose_pdf_page(path: &Path, page: usize) {
+    if let Ok(mut chosen) = CHOSEN_PAGES.lock() {
+        chosen.insert(path.to_owned(), page);
+    }
+}
+
+fn chosen_page(path: &Path) -> Option<usize> {
+    CHOSEN_PAGES
+        .lock()
+        .ok()
+        .and_then(|chosen| chosen.get(path).copied())
+}
+
+/// Whether `path` is imported as a PDF (and may have several pages).
+pub fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// One page of a PDF, for choosing the page to import.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PdfPage {
+    pub width_mm: f32,
+    pub height_mm: f32,
+    /// Preview as PNG (white background, longest edge
+    /// [`PREVIEW_PIXELS`]); `None` beyond [`MAX_PREVIEWS`] or if the page
+    /// could not be drawn.
+    pub png: Option<Vec<u8>>,
+}
+
+/// Size and preview of every page of the PDF at `path`, read in the import
+/// worker like the import itself.
+pub fn pdf_pages(path: &Path) -> Result<Vec<PdfPage>, ImportError> {
+    use super::worker::{Job, Output};
+    if std::fs::metadata(path)?.len() > super::MAX_FILE_BYTES {
+        return Err(ImportError::FileTooLarge);
+    }
+    let data = std::fs::read(path).map_err(ImportError::PdfUnreadable)?;
+    check_pdf_header(&data)?;
+    match Job::pdf_pages(&data).run(super::worker::PDF_TIME_LIMIT)? {
+        Output::Pages(pages) => Ok(pages),
+        _ => Err(ImportError::WorkerAborted),
+    }
+}
+
+/// [`pdf_pages`] in this process.
+pub(super) fn pages_here(data: Vec<u8>) -> Result<Vec<PdfPage>, ImportError> {
+    std::panic::catch_unwind(move || pages_unchecked(data))
+        .unwrap_or_else(|_| Err(ImportError::PdfDamaged))
+}
+
+fn pages_unchecked(data: Vec<u8>) -> Result<Vec<PdfPage>, ImportError> {
+    let pdf = open(data)?;
+    let cache = hayro_svg::RenderCache::new();
+    let settings = InterpreterSettings::default();
+    Ok(pdf
+        .pages()
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let (width_pt, height_pt) = page.render_dimensions();
+            let png = (index < MAX_PREVIEWS)
+                .then(|| {
+                    let svg = hayro_svg::convert(page, &cache, &settings, &Default::default());
+                    let svg = postprocess(&svg, width_pt, height_pt).ok()?;
+                    preview_png(&svg)
+                })
+                .flatten();
+            PdfPage {
+                width_mm: width_pt * MM_PER_PT,
+                height_mm: height_pt * MM_PER_PT,
+                png,
+            }
+        })
+        .collect())
+}
+
+/// Draws a converted page small on white.
+fn preview_png(svg: &str) -> Option<Vec<u8>> {
+    use resvg::tiny_skia;
+    if crate::svg::check_before_parsing(svg).is_err() {
+        return None;
+    }
+    let tree = resvg::usvg::Tree::from_str(svg, &crate::svg::options()).ok()?;
+    let size = tree.size();
+    let scale = PREVIEW_PIXELS / size.width().max(size.height());
+    let width = (size.width() * scale).round().max(1.0) as u32;
+    let height = (size.height() * scale).round().max(1.0) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+    pixmap.fill(tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().ok()
+}
+
 pub fn read_pdf(path: &Path) -> Result<Imported, ImportError> {
     let data = std::fs::read(path).map_err(ImportError::PdfUnreadable)?;
-    convert(data)
+    convert_page(data, chosen_page(path))
 }
 
 /// Reads an EPS or PS file. If the built-in interpreter cannot handle it, the
@@ -69,14 +179,32 @@ fn read_postscript_with(path: &Path) -> Result<Imported, ImportError> {
     }
 }
 
-/// Converts the first page of a PDF document into an SVG sized in millimetres,
-/// in the import worker: hayro inflates streams without a size limit.
-fn convert(data: Vec<u8>) -> Result<Imported, ImportError> {
-    use super::worker::{Job, Output};
+fn check_pdf_header(data: &[u8]) -> Result<(), ImportError> {
     if !data.starts_with(b"%PDF") && !data.windows(5).take(1024).any(|w| w == b"%PDF-") {
         return Err(ImportError::NotPdf);
     }
-    match Job::pdf(&data).run(super::worker::PDF_TIME_LIMIT)? {
+    Ok(())
+}
+
+fn open(data: Vec<u8>) -> Result<Pdf, ImportError> {
+    Pdf::new(PdfData::from(data)).map_err(|e| match e {
+        LoadPdfError::Decryption(_) => ImportError::PdfEncrypted,
+        LoadPdfError::Invalid => ImportError::PdfDamaged,
+    })
+}
+
+/// Converts the first page of a PDF document (see [`convert_page`]).
+fn convert(data: Vec<u8>) -> Result<Imported, ImportError> {
+    convert_page(data, None)
+}
+
+/// Converts the chosen page (0-based; the first page if none was chosen or
+/// there is no such page) of a PDF document into an SVG sized in millimetres, in the import
+/// worker: hayro inflates streams without a size limit.
+fn convert_page(data: Vec<u8>, page: Option<usize>) -> Result<Imported, ImportError> {
+    use super::worker::{Job, Output};
+    check_pdf_header(&data)?;
+    match Job::pdf(&data, page).run(super::worker::PDF_TIME_LIMIT)? {
         // The helper process's drawing is checked like any other.
         Output::Drawn { svg, .. } if crate::svg::check_before_parsing(&svg).is_err() => {
             Err(ImportError::PdfDamaged)
@@ -91,20 +219,18 @@ fn convert(data: Vec<u8>) -> Result<Imported, ImportError> {
 }
 
 /// [`convert`] in this process.
-pub(super) fn convert_here(data: Vec<u8>) -> Result<Imported, ImportError> {
+pub(super) fn convert_here(data: Vec<u8>, page: Option<usize>) -> Result<Imported, ImportError> {
     // hayro does not use unsafe code but may still panic on malformed input;
     // a broken file must not take the whole application down.
-    std::panic::catch_unwind(move || convert_unchecked(data))
+    std::panic::catch_unwind(move || convert_unchecked(data, page))
         .unwrap_or_else(|_| Err(ImportError::PdfDamaged))
 }
 
-fn convert_unchecked(data: Vec<u8>) -> Result<Imported, ImportError> {
-    let pdf = Pdf::new(PdfData::from(data)).map_err(|e| match e {
-        LoadPdfError::Decryption(_) => ImportError::PdfEncrypted,
-        LoadPdfError::Invalid => ImportError::PdfDamaged,
-    })?;
+fn convert_unchecked(data: Vec<u8>, chosen: Option<usize>) -> Result<Imported, ImportError> {
+    let pdf = open(data)?;
     let pages = pdf.pages();
-    let page = pages.first().ok_or(ImportError::PdfWithoutPages)?;
+    let index = chosen.filter(|&i| i < pages.len()).unwrap_or(0);
+    let page = pages.get(index).ok_or(ImportError::PdfWithoutPages)?;
 
     let problems = Arc::new(Mutex::new(Vec::new()));
     let sink = problems.clone();
@@ -127,10 +253,12 @@ fn convert_unchecked(data: Vec<u8>) -> Result<Imported, ImportError> {
     }
 
     let mut warnings = Vec::new();
-    if pages.len() > 1 {
+    // No note when the user chose this page themselves.
+    if pages.len() > 1 && chosen != Some(index) {
         warnings.push(tr!(
-            "PDF enthält {count} Seiten; nur Seite 1 wurde importiert",
-            count = pages.len()
+            "PDF enthält {count} Seiten; Seite {page} wurde importiert",
+            count = pages.len(),
+            page = index + 1
         ));
     }
     let problems = problems.lock().map(|list| list.clone()).unwrap_or_default();

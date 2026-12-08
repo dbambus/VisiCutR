@@ -184,7 +184,7 @@ fn warns_about_further_pages() {
     .unwrap();
     assert_eq!(
         imported.warnings,
-        vec!["PDF enthält 3 Seiten; nur Seite 1 wurde importiert".to_string()]
+        vec!["PDF enthält 3 Seiten; Seite 1 wurde importiert".to_string()]
     );
     // Only page 1 is drawn: it is the one with the red rectangle.
     assert!(imported.svg.contains("#ff0000"));
@@ -370,4 +370,50 @@ fn a_page_is_one_drawing_when_nesting() {
             .len(),
         6
     );
+}
+
+#[test]
+fn imports_the_chosen_page() {
+    let imported = convert_page(
+        pdf(
+            &["1 0 1 RG 0 0 m 10 10 l S", DRAWING],
+            [0.0, 0.0, 300.0, 200.0],
+            "",
+        ),
+        Some(1),
+    )
+    .unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    assert!(
+        imported.svg.contains("#ff0000"),
+        "page 2 has the red drawing"
+    );
+    assert!(!imported.svg.contains("#ff00ff"), "page 1 is not drawn");
+}
+
+#[test]
+fn lists_pages_with_size_and_preview() {
+    let pages = pages_here(pdf(
+        &[DRAWING, "0 0 0 RG 0 0 m 10 10 l S"],
+        [0.0, 0.0, 72.0, 144.0],
+        "",
+    ))
+    .unwrap();
+    assert_eq!(pages.len(), 2);
+    assert!((pages[0].width_mm - 25.4).abs() < 0.01);
+    assert!((pages[0].height_mm - 50.8).abs() < 0.01);
+    let png = pages[0].png.as_ref().expect("preview");
+    let image = image::load_from_memory(png).unwrap();
+    assert_eq!(image.height(), PREVIEW_PIXELS as u32);
+    assert_eq!(image.width(), PREVIEW_PIXELS as u32 / 2);
+}
+
+#[test]
+fn chosen_page_is_remembered_per_file() {
+    let path = Path::new("/nowhere/several-pages.pdf");
+    assert_eq!(chosen_page(path), None);
+    choose_pdf_page(path, 2);
+    assert_eq!(chosen_page(path), Some(2));
+    assert!(is_pdf(Path::new("a/B.PDF")));
+    assert!(!is_pdf(Path::new("a/b.eps")));
 }

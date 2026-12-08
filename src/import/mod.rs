@@ -8,7 +8,10 @@ mod eps;
 mod error;
 mod gcode;
 mod pdf;
-pub use pdf::allow_ghostscript_for_postscript;
+pub use pdf::{
+    MAX_PREVIEWS as MAX_PDF_PREVIEWS, PdfPage, allow_ghostscript_for_postscript, choose_pdf_page,
+    is_pdf, pdf_pages,
+};
 mod plf;
 mod raster;
 

@@ -150,6 +150,12 @@ pub(super) enum Job {
     /// The PDF file, base64-encoded.
     Pdf {
         data: String,
+        /// 0-based page chosen by the user; `None`: the first page.
+        page: Option<usize>,
+    },
+    /// Sizes and previews of all pages; the PDF file, base64-encoded.
+    PdfPages {
+        data: String,
     },
 }
 
@@ -158,11 +164,19 @@ pub(super) enum Output {
     Drawing(plf::Drawing),
     Rendered(plf::Rendered),
     Drawn { svg: String, warnings: Vec<String> },
+    Pages(Vec<super::pdf::PdfPage>),
 }
 
 impl Job {
-    pub(super) fn pdf(data: &[u8]) -> Self {
+    pub(super) fn pdf(data: &[u8], page: Option<usize>) -> Self {
         Job::Pdf {
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+            page,
+        }
+    }
+
+    pub(super) fn pdf_pages(data: &[u8]) -> Self {
+        Job::PdfPages {
             data: base64::engine::general_purpose::STANDARD.encode(data),
         }
     }
@@ -177,14 +191,20 @@ impl Job {
                 psvg,
                 saved,
             } => plf::parametric_here(source, psvg, saved, limit).map(Output::Rendered),
-            Job::Pdf { data } => {
+            Job::Pdf { data, page } => {
                 let data = base64::engine::general_purpose::STANDARD
                     .decode(data)
                     .map_err(|e| ImportError::Encoding(e.to_string()))?;
-                super::pdf::convert_here(data).map(|imported| Output::Drawn {
+                super::pdf::convert_here(data, page).map(|imported| Output::Drawn {
                     svg: imported.svg,
                     warnings: imported.warnings,
                 })
+            }
+            Job::PdfPages { data } => {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|e| ImportError::Encoding(e.to_string()))?;
+                super::pdf::pages_here(data).map(Output::Pages)
             }
         }
     }

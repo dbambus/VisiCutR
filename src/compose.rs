@@ -436,7 +436,7 @@ impl Default for NestSettings {
     fn default() -> Self {
         Self {
             area_mm: [5.0, 5.0, 990.0, 590.0],
-            gap_mm: 3.0,
+            gap_mm: 1.0,
             quantity: 1,
             rotation: NestRotation::Quarter,
         }
@@ -3259,6 +3259,11 @@ mod tests {
         let p = &nested.project;
         assert!(p.width_mm <= 990.0 + 1e-3 && p.height_mm <= 590.0 + 1e-3);
         ltt::prepare(p).unwrap();
+    }
+
+    #[test]
+    fn nesting_keeps_one_millimetre_between_parts_by_default() {
+        assert_eq!(NestSettings::default().gap_mm, 1.0);
     }
 
     #[test]

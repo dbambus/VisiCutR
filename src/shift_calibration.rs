@@ -129,7 +129,7 @@ pub fn project(base: &Project, power_percent: f32) -> Project {
         rotary_axis: false,
         raster,
         ignore_filters: Vec::new(),
-        clip_to_bed: false,
+        clip_to_bed: None,
         ..base.clone()
     }
 }

@@ -206,9 +206,11 @@ pub struct Project {
     /// The user accepted that the active part's drawing is cut off at the
     /// bed edge; only what lies on the bed is processed. Each part has its
     /// own (see [`Part::clip_to_bed`]); asked again for every new part and
-    /// session, never saved.
+    /// session, never saved. The consent holds for the drawing and the
+    /// overhang it was given for (see [`ClipConsent`]); read it with
+    /// [`Project::clips`].
     #[serde(skip)]
-    pub clip_to_bed: bool,
+    pub clip_to_bed: Option<ClipConsent>,
     /// The other parts, in list order without the active one. Like VisiCut's
     /// PlfParts each has its own position, size and assignment; all parts
     /// are lasered together, one LTT job per operation.
@@ -246,9 +248,31 @@ pub struct Part {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::compose::TextSource>,
     /// The user accepted that this part is cut off at the bed edge (see
-    /// [`Project::accept_clipping`]); never saved.
+    /// [`Project::accept_clipping`]); never saved. Read it with
+    /// [`Project::part_clips`].
     #[serde(skip)]
-    pub clip_to_bed: bool,
+    pub clip_to_bed: Option<ClipConsent>,
+}
+
+/// What the user accepted when a part was allowed to be cut off at the bed
+/// edge: this drawing, reaching this far past the bed. A changed drawing
+/// (turned, arranged, reloaded, other text) or a larger overhang (moved,
+/// enlarged) is asked again: otherwise copies or sides of the part the user
+/// never saw cut off would silently be left out of the job (audit 1.0.4,
+/// M1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipConsent {
+    /// Hash of the drawing.
+    drawing: u64,
+    /// Overhang `[left, top, right, bottom]` in mm that was accepted.
+    overhang: [f32; 4],
+}
+
+fn drawing_hash(svg: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    svg.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A parametric SVG template with the current parameter values; the part's
@@ -589,7 +613,7 @@ impl TryFrom<ProjectFile> for Project {
             part_parametric: file.part_parametric,
             part_text: file.part_text,
             active_part: file.active_part.min(file.parts.len()),
-            clip_to_bed: false,
+            clip_to_bed: None,
             parts: file.parts,
         })
     }
@@ -675,7 +699,7 @@ impl Default for Project {
             part_parametric: None,
             part_text: None,
             active_part: 0,
-            clip_to_bed: false,
+            clip_to_bed: None,
             parts: Vec::new(),
         }
     }
@@ -711,7 +735,13 @@ impl Project {
             self.width_mm,
             self.height_mm,
         ) {
-            self.clip_to_bed = true;
+            self.clip_to_bed = Some(self.consent(
+                &self.svg,
+                self.x_mm,
+                self.y_mm,
+                self.width_mm,
+                self.height_mm,
+            ));
         }
         let mut parts = std::mem::take(&mut self.parts);
         for part in &mut parts {
@@ -722,10 +752,94 @@ impl Project {
                 part.width_mm,
                 part.height_mm,
             ) {
-                part.clip_to_bed = true;
+                part.clip_to_bed = Some(self.consent(
+                    &part.svg,
+                    part.x_mm,
+                    part.y_mm,
+                    part.width_mm,
+                    part.height_mm,
+                ));
             }
         }
         self.parts = parts;
+    }
+
+    /// How far a drawing reaches past the bed, `[left, top, right, bottom]`
+    /// in mm.
+    fn overhang(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> [f32; 4] {
+        let [left, top, right, bottom] = content_on_bed(svg, x, y, width, height);
+        [
+            (-left).max(0.0),
+            (-top).max(0.0),
+            (right - self.bed_width_mm).max(0.0),
+            (bottom - self.bed_height_mm).max(0.0),
+        ]
+    }
+
+    fn consent(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> ClipConsent {
+        ClipConsent {
+            drawing: drawing_hash(svg),
+            overhang: self.overhang(svg, x, y, width, height),
+        }
+    }
+
+    /// The consent was given for this drawing and no side reaches further
+    /// past the bed than it did then.
+    fn consent_holds(
+        &self,
+        consent: Option<ClipConsent>,
+        svg: &str,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let Some(consent) = consent else {
+            return false;
+        };
+        let now = self.overhang(svg, x, y, width, height);
+        now.iter()
+            .zip(consent.overhang)
+            .all(|(now, accepted)| *now <= accepted + 0.01)
+            && consent.drawing == drawing_hash(svg)
+    }
+
+    /// Consent for the active part as it lies now, whether or not it
+    /// reaches past the bed (an engraving on the bed can still be trimmed
+    /// for its line shift).
+    pub fn consent_now(&self) -> ClipConsent {
+        self.consent(
+            &self.svg,
+            self.x_mm,
+            self.y_mm,
+            self.width_mm,
+            self.height_mm,
+        )
+    }
+
+    /// Cutting off at the bed edge is accepted for the active part as it
+    /// is now.
+    pub fn clips(&self) -> bool {
+        self.consent_holds(
+            self.clip_to_bed,
+            &self.svg,
+            self.x_mm,
+            self.y_mm,
+            self.width_mm,
+            self.height_mm,
+        )
+    }
+
+    /// Cutting off at the bed edge is accepted for `part` as it is now.
+    pub fn part_clips(&self, part: &Part) -> bool {
+        self.consent_holds(
+            part.clip_to_bed,
+            &part.svg,
+            part.x_mm,
+            part.y_mm,
+            part.width_mm,
+            part.height_mm,
+        )
     }
 
     /// The project is valid and a part with accepted cutting off reaches
@@ -733,7 +847,8 @@ impl Project {
     pub fn cuts_off(&self) -> bool {
         self.validate().is_ok()
             && self.all_parts().iter().any(|p| {
-                p.clip_to_bed && !self.fits_bed(&p.svg, p.x_mm, p.y_mm, p.width_mm, p.height_mm)
+                self.part_clips(p)
+                    && !self.fits_bed(&p.svg, p.x_mm, p.y_mm, p.width_mm, p.height_mm)
             })
     }
 
@@ -754,7 +869,7 @@ impl Project {
             self.y_mm,
             self.width_mm,
             self.height_mm,
-            self.clip_to_bed,
+            !clip_all && self.clips(),
         ) {
             return Err(ProjectError::OutsideBed);
         }
@@ -778,7 +893,7 @@ impl Project {
                 part.y_mm,
                 part.width_mm,
                 part.height_mm,
-                part.clip_to_bed,
+                !clip_all && self.part_clips(part),
             ) {
                 return Err(ProjectError::PartOutsideBed(part.name.clone()));
             }
@@ -959,7 +1074,7 @@ impl Project {
                 source_file: None,
                 parametric: None,
                 text: None,
-                clip_to_bed: false,
+                clip_to_bed: None,
                 ..self.active()
             };
             self.set_active(empty);
@@ -995,7 +1110,7 @@ impl Project {
     /// Appends a part and makes it active. Cutting it off at the bed edge
     /// is asked again, also for a copy of a part where it was accepted.
     pub fn add_part(&mut self, mut part: Part) -> Result<(), ProjectError> {
-        part.clip_to_bed = false;
+        part.clip_to_bed = None;
         let mut all = self.all_parts();
         if all.len() >= MAX_PARTS {
             return Err(ProjectError::TooManyParts);
@@ -1316,7 +1431,7 @@ mod tests {
         assert!((overflow[3] - 200.0).abs() < 1e-3 && overflow[..3] == [0.0; 3]);
         // Accepted: valid while some of it lies on the bed.
         let mut clipped = p.clone();
-        clipped.clip_to_bed = true;
+        clipped.accept_clipping();
         assert!(clipped.validate().is_ok());
         assert!(!clipped.needs_clipping());
         clipped.y_mm = 600.0;
@@ -1369,15 +1484,15 @@ mod tests {
         copy.name = "B".into();
         copy.x_mm = 300.0;
         p.add_part(copy).unwrap();
-        assert!(!p.clip_to_bed && p.needs_clipping());
+        assert!(!p.clips() && p.needs_clipping());
         // Selecting parts keeps each one's consent.
         p.select_part(0);
-        assert!(p.clip_to_bed);
+        assert!(p.clips());
         p.select_part(1);
-        assert!(!p.clip_to_bed);
+        assert!(!p.clips());
         p.accept_clipping();
         assert!(p.validate().is_ok());
-        assert!(p.all_parts().iter().all(|part| part.clip_to_bed));
+        assert!(p.all_parts().iter().all(|part| p.part_clips(part)));
         // A part that fits gets no consent.
         let mut small = p.active();
         small.name = "C".into();
@@ -1386,7 +1501,56 @@ mod tests {
         small.height_mm = 10.0;
         p.add_part(small).unwrap();
         p.accept_clipping();
-        assert!(!p.clip_to_bed);
+        assert!(!p.clips());
+    }
+
+    #[test]
+    fn consent_to_cut_off_ends_when_the_part_changes() {
+        // Audit 1.0.4, M1: 50 mm past the right edge, accepted.
+        let drawing = |w: u32| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="100mm" viewBox="0 0 {w} 100"><rect width="{w}" height="100" fill="none" stroke="black"/></svg>"#
+            )
+        };
+        let mut p = Project {
+            svg: drawing(150),
+            x_mm: 900.0,
+            width_mm: 150.0,
+            height_mm: 100.0,
+            ..Default::default()
+        };
+        assert!(p.needs_clipping());
+        p.accept_clipping();
+        assert!(p.validate().is_ok() && p.cuts_off());
+        // Moved back onto the bed a little: less is cut off, still accepted.
+        let mut back = p.clone();
+        back.x_mm = 880.0;
+        assert!(back.validate().is_ok());
+        // Moved further out, or out at another side: asked again.
+        let mut further = p.clone();
+        further.x_mm = 920.0;
+        assert!(further.validate().is_err() && further.needs_clipping());
+        let mut up = p.clone();
+        up.y_mm = -20.0;
+        assert!(up.needs_clipping());
+        // Enlarged: asked again.
+        let mut larger = p.clone();
+        larger.width_mm = 300.0;
+        assert!(larger.needs_clipping());
+        // Another drawing in the same place (arranged, turned, reloaded).
+        let mut other = p.clone();
+        other.svg = drawing(150).replace("black", "red");
+        assert!(other.needs_clipping());
+        // The same for a part that is not the active one.
+        let mut small = p.active();
+        small.x_mm = 10.0;
+        small.width_mm = 10.0;
+        small.height_mm = 10.0;
+        p.add_part(small).unwrap();
+        p.accept_clipping();
+        assert!(p.validate().is_ok());
+        p.parts[0].x_mm = 950.0;
+        assert!(matches!(p.validate(), Err(ProjectError::PartOutsideBed(_))));
     }
     #[test]
     fn only_the_drawing_has_to_lie_on_the_bed() {

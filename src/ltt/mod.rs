@@ -843,14 +843,15 @@ fn vector_part_paths(
         None => part.vector_paths(source)?,
     };
     // Accepted overflow: only what lies on the bed is cut.
+    let clip_to_bed = project.clips();
     let script = match script {
-        Some(script) if project.clip_to_bed => {
+        Some(script) if clip_to_bed => {
             let clipped = clip_script(script);
             paths = clipped.iter().map(|p| p.points.clone()).collect();
             Some(clipped)
         }
         script => {
-            if project.clip_to_bed {
+            if clip_to_bed {
                 paths = paths
                     .iter()
                     .flat_map(|path| geometry::clip_to_rect(path, BED_RECT))
@@ -859,7 +860,7 @@ fn vector_part_paths(
             script
         }
     };
-    if project.clip_to_bed && paths.is_empty() {
+    if clip_to_bed && paths.is_empty() {
         return Err(LttError::ClippedAway);
     }
     // Optional: parts that run along an earlier line of this step are
@@ -1251,7 +1252,7 @@ pub fn engravings_at_edge(project: &Project) -> Vec<EdgeEngraving> {
         .all_parts()
         .iter()
         .enumerate()
-        .filter(|(_, part)| !part.clip_to_bed)
+        .filter(|(_, part)| !project.part_clips(part))
         .filter_map(|(index, part)| {
             let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
             let [left, _, right, _] = crate::project::content_on_bed(
@@ -1301,7 +1302,7 @@ pub fn trimmed_engravings(project: &Project) -> Vec<TrimmedEngraving> {
     project
         .all_parts()
         .iter()
-        .filter(|part| part.clip_to_bed)
+        .filter(|part| project.part_clips(part))
         .filter_map(|part| {
             let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
             let [left, top, right, bottom] = crate::project::content_on_bed(
@@ -1349,7 +1350,7 @@ fn append_raster_part(
     let pitch = part.raster.pitch();
     // Accepted overflow: only the bed is rendered, minus the room the
     // engrave line shift needs at the left and right edge.
-    let clip = project.clip_to_bed.then(|| {
+    let clip = project.clips().then(|| {
         let dpi = MACHINE_DPI / pitch as f64;
         let spare = raster_spare_px(&project.machine, &part.sets, part.shift_px, dpi);
         let px = |mm: f64| (mm * dpi / 25.4).floor();
@@ -2364,7 +2365,7 @@ mod tests {
             source_file: None,
             parametric: None,
             text: None,
-            clip_to_bed: false,
+            clip_to_bed: None,
         }).unwrap();
         assert_eq!(p.part_count(), 2);
         assert_eq!(p.active_part, 1);
@@ -3067,7 +3068,7 @@ mod tests {
         ] {
             let mut p = oversized(operation, paint);
             assert!(prepare(&p).is_err());
-            p.clip_to_bed = true;
+            p.clip_to_bed = Some(p.consent_now());
             let prepared = prepare(&p).unwrap_or_else(|e| panic!("{operation:?}: {e}"));
             assert!(
                 prepared
@@ -3172,7 +3173,7 @@ mod tests {
         cut.operation = Operation::Cut;
         assert!(engravings_at_edge(&cut).is_empty());
         let mut clipped = engraving(0.0, 50.0);
-        clipped.clip_to_bed = true;
+        clipped.clip_to_bed = Some(clipped.consent_now());
         assert!(engravings_at_edge(&clipped).is_empty());
         assert!(engravings_at_edge(&engraving(-10.0, 50.0)).is_empty());
         // Too wide for 1 mm on both sides: no move offered.
@@ -3198,7 +3199,7 @@ mod tests {
         let mut p = engraving(0.0);
         assert!(matches!(prepare(&p), Err(LttError::TooCloseToEdge)));
         assert!(trimmed_engravings(&p).is_empty());
-        p.clip_to_bed = true;
+        p.clip_to_bed = Some(p.consent_now());
         let trimmed = trimmed_engravings(&p);
         assert_eq!(trimmed.len(), 1);
         assert_eq!(trimmed[0].name, "Platte");
@@ -3210,13 +3211,13 @@ mod tests {
         for x_mm in [0.1, 100.0, 1000.0 - 50.0 - 0.6] {
             let mut inside = engraving(x_mm);
             assert!(prepare(&inside).is_ok(), "{x_mm}");
-            inside.clip_to_bed = true;
+            inside.clip_to_bed = Some(inside.consent_now());
             assert!(trimmed_engravings(&inside).is_empty(), "{x_mm}");
         }
         // A cut is not an engraving.
         let mut cut = engraving(0.0);
         cut.operation = Operation::Cut;
-        cut.clip_to_bed = true;
+        cut.clip_to_bed = Some(cut.consent_now());
         assert!(trimmed_engravings(&cut).is_empty());
     }
     #[test]

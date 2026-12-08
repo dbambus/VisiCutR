@@ -35,6 +35,35 @@ Korrekturen aus dem Audit von 1.0.4.
   VisiCutR einen Rechnernamen als Kamera-URL eingetragen hat, ergänzt
   `--allow-host` mit diesem Namen.
 
+Korrekturen aus der Nachprüfung zum Audit von 1.0.4.
+
+- **Abschneiden am Bettrand wird neu gefragt, wenn sich das Teil ändert:**
+  Die Zustimmung gilt für die Zeichnung und den Überstand, für die sie
+  gegeben wurde. Nach Anordnen, Drehen, Neu laden, anderem Text oder wenn
+  das Teil weiter über das Bett ragt als zuvor, fragt VisiCutR wieder nach.
+  Bisher fielen dann Kopien oder Seiten des Teils ohne Rückfrage aus dem
+  Auftrag.
+- **Neu laden behält die Wahl beim Import:** Ein Teil, das mit „Alles
+  importieren“ geholt wurde, wird beim Neu laden nicht mehr still auf die
+  Seite beschnitten. Nur Teile, die mit „Nur Zeichenfläche“ beschnitten
+  wurden, werden wieder beschnitten.
+- **Grenze für vervielfachte Inhalte, Lücken geschlossen:** Eingebettete
+  SVG-Bilder zählen jetzt in jeder Schreibweise der `data:`-URI mit.
+  Marker zählen je Stützpunkt des Pfades, an dem sie stehen.
+- **Vorschau vieler Teile:** Alle Vorschaubilder eines Projekts teilen sich
+  ein Budget von 256 MB. Ab 26 verschiedenen Teilen werden sie kleiner
+  gezeichnet. Eine Projektdatei mit 1000 verschiedenen Teilen verlangte
+  beim Öffnen 10 GB.
+- **Nur Zeichenfläche:** Der Beschnitt sitzt auch bei Zeichnungen mit
+  `preserveAspectRatio` ungleich `xMidYMid meet` richtig; dasselbe gilt für
+  „Alles importieren“.
+- **Einfügen aus der Zwischenablage:** Die Quelldatei für „Neu laden“ und
+  der Bildordner eines parametrischen Teils werden nur übernommen, wenn
+  ein Teil des Projekts sie schon benutzt.
+- **Abhängigkeiten:** `clipboard-win` 5.5.0, `async-executor` 1.14.1,
+  `pin-project-lite` 0.2.19 (die bisherigen Versionen waren zurückgezogen)
+  und `tokio` 1.54.1.
+
 ## 1.0.4 – 01.12.2026
 
 Motive größer als der Bauraum, Kamera v3 und Korrekturen aus dem

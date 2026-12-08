@@ -717,6 +717,24 @@ pub fn paste_part(
     if let Some(view) = view {
         (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     }
+    // The clipboard is foreign text: a file to reload and a folder to embed
+    // images from are only kept when a part of this project already uses
+    // them (a copy within the project). Otherwise „Neu laden“ would read
+    // any local file the clipboard names, and a parametric part would embed
+    // images from any folder without a warning (audit 1.0.4, N1 and N2).
+    let parts = project.all_parts();
+    if !parts.iter().any(|p| p.source_file == part.source_file) {
+        part.source_file = None;
+    }
+    if let Some(parametric) = &mut part.parametric {
+        let known = parts
+            .iter()
+            .filter_map(|p| p.parametric.as_ref())
+            .any(|p| p.base_dir == parametric.base_dir);
+        if !known {
+            parametric.base_dir.clear();
+        }
+    }
     let mut result = project.clone();
     result.add_part(part)?;
     result.validate_document()?;
@@ -1470,7 +1488,7 @@ pub fn add_part(
         source_file: None,
         parametric: None,
         text: None,
-        clip_to_bed: false,
+        clip_to_bed: None,
     })?;
     Ok((result, notes))
 }
@@ -1597,7 +1615,16 @@ fn refresh_part(
             .map_err(ComposeError::in_file(&name))?
             .0;
     }
-    let svg = crate::svg_import::frame_drawing(imported.svg, whole_drawing);
+    // Without a choice just made (`whole_drawing`), the part keeps the one
+    // made when it was imported: a part clipped to its canvas is clipped
+    // again. Any other part lost what lay beyond the page here without a
+    // question; now the canvas grows around it, so nothing the file draws
+    // is left out unseen (follow-up audit 1.0.4, N15). A drawing that only
+    // reaches over the page by its stroke width stays as it is.
+    use crate::svg_import::{clip_to_canvas, frame_drawing, has_canvas_clip};
+    let whole =
+        whole_drawing || (!has_canvas_clip(&part.svg) && clip_to_canvas(&imported.svg).is_some());
+    let svg = frame_drawing(imported.svg, whole);
     part.parametric = imported.parametric;
     if svg == part.svg {
         return Ok((false, Vec::new()));
@@ -2707,6 +2734,52 @@ mod tests {
         // A shape flush with the page edge is no reason to clip.
         let flush = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><rect width="20" height="10" fill="none" stroke="red"/></svg>"#;
         assert!(crate::svg_import::clip_to_canvas(flush).is_none());
+    }
+
+    #[test]
+    fn reload_keeps_the_choice_between_page_and_whole_drawing() {
+        let dir =
+            std::env::temp_dir().join(format!("visicutr-reload-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("teil.svg");
+        // Page 100×50 mm, one shape on it and `extra` beyond it.
+        let drawing = |extra: u32| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/><rect x="{extra}" y="10" width="20" height="20" fill="none" stroke="red"/></svg>"#
+            )
+        };
+        std::fs::write(&file, drawing(150)).unwrap();
+        let part = |svg: String| {
+            let [width_mm, height_mm] = svg::natural_size_mm(&svg).unwrap();
+            Project {
+                svg,
+                part_source_file: Some(file.display().to_string()),
+                width_mm,
+                height_mm,
+                ..Project::default()
+            }
+        };
+        let whole = part(crate::svg_import::frame_drawing(drawing(150), true));
+        let page = part(crate::svg_import::frame_drawing(drawing(150), false));
+        assert!(whole.svg != page.svg);
+        // Unchanged file: neither part changes, whatever was chosen.
+        for project in [&whole, &page] {
+            let (same, changed, _) = reload_parts(project, false);
+            assert_eq!(changed, 0);
+            assert_eq!(same.svg, project.svg);
+        }
+        // The file changed: „Alles importieren“ still shows (and lasers)
+        // the shape beyond the page, „Nur Zeichenfläche“ still hides it.
+        std::fs::write(&file, drawing(200)).unwrap();
+        let (reloaded, changed, _) = reload_parts(&whole, false);
+        assert_eq!(changed, 1);
+        assert!(!crate::svg_import::has_canvas_clip(&reloaded.svg));
+        assert!(reloaded.width_mm > 200.0, "{}", reloaded.width_mm);
+        let (reloaded, changed, _) = reload_parts(&page, false);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(changed, 1);
+        assert!(crate::svg_import::has_canvas_clip(&reloaded.svg));
+        assert!((reloaded.width_mm - 100.0).abs() < 0.01);
     }
 
     #[test]

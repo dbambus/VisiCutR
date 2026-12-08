@@ -1073,8 +1073,11 @@ pub fn array(
 }
 
 /// Bounding-box nesting: copies of every part (top-level object, or object
-/// of a top-level layer) are placed into the sheet, largest first, with the
-/// free-rectangle method; parts may be turned as the settings allow.
+/// of a top-level layer) of every loaded file are placed into the sheet,
+/// largest first, with the free-rectangle method; parts may be turned as the
+/// settings allow. Each file stays a part of its own with its assignment and
+/// keeps the copies of its objects; a file none of whose objects fit is
+/// dropped.
 pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, ComposeError> {
     if project.svg.is_empty() {
         return Err(ComposeError::NoMotif);
@@ -1086,27 +1089,82 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
     if !settings.gap_mm.is_finite() || settings.gap_mm < 0.0 {
         return Err(ComposeError::NegativeGap);
     }
-    let shared = parts(project)?;
-    let parts = &shared.parts;
-    if parts.is_empty() {
+    // Every loaded file on its own; a single one is the project itself.
+    let files: Vec<Project> = if project.parts.is_empty() {
+        vec![project.clone()]
+    } else {
+        project
+            .all_parts()
+            .iter()
+            .map(|part| project.part_view(part))
+            .collect()
+    };
+    let shared = files.iter().map(parts).collect::<Result<Vec<_>, _>>()?;
+    // All parts of all files in one list, file by file.
+    let mut pieces: Vec<&Part> = Vec::new();
+    let mut owner = Vec::new();
+    let mut raster = Vec::new();
+    for (file, (view, shared)) in files.iter().zip(&shared).enumerate() {
+        let engraved = raster_objects(view)?;
+        for part in &shared.parts {
+            pieces.push(part);
+            owner.push(file);
+            raster.push(
+                part.objects
+                    .iter()
+                    .any(|o| engraved.get(*o).copied().unwrap_or(false)),
+            );
+        }
+    }
+    if pieces.is_empty() {
         return Err(ComposeError::NoParts);
     }
-    let (instances, raster) = nesting_order(project, parts, settings.quantity)?;
-    let (mut placements, missing) = place_instances(parts, &raster, instances, settings);
+    let instances = nesting_order(&pieces, &raster, settings.quantity)?;
+    let (mut placements, missing) = place_instances(&pieces, &raster, instances, settings);
     if placements.is_empty() {
         return Err(ComposeError::NothingFits);
     }
     // Output in drawing order of the parts so object numbers stay ordered.
     placements.sort_by_key(|p| p.0);
-    let NestedBody {
-        body,
-        bounds,
-        new_ids,
-    } = nested_body(project, &shared, &placements)?;
-    let mut result = with_document(project, &body, bounds)?;
-    remap(&mut result, |old| {
-        new_ids.get(old).cloned().unwrap_or_default()
-    });
+    let mut nested = Vec::new();
+    let mut first = 0;
+    for (file, (view, shared)) in files.iter().zip(&shared).enumerate() {
+        let own: Vec<Placement> = placements
+            .iter()
+            .filter(|p| owner[p.0] == file)
+            .map(|&(index, x, y, orientation)| (index - first, x, y, orientation))
+            .collect();
+        first += shared.parts.len();
+        if own.is_empty() {
+            continue;
+        }
+        let NestedBody {
+            body,
+            bounds,
+            new_ids,
+        } = nested_body(view, shared, &own)?;
+        let mut result = with_document(view, &body, bounds)?;
+        remap(&mut result, |old| {
+            new_ids.get(old).cloned().unwrap_or_default()
+        });
+        nested.push((file, result));
+    }
+    let mut result = if files.len() == 1 {
+        nested
+            .pop()
+            .map(|(_, p)| p)
+            .ok_or(ComposeError::NothingFits)?
+    } else {
+        // The active file stays active, or the one before it if dropped.
+        let active = nested
+            .iter()
+            .filter(|(file, _)| *file <= project.active_part)
+            .count()
+            .saturating_sub(1);
+        let mut result = project.clone();
+        result.set_all_parts(nested.iter().map(|(_, p)| p.active()).collect(), active);
+        result
+    };
     // Without a gap neighbouring parts share their edges; cut them once.
     if settings.gap_mm == 0.0 {
         result.remove_duplicate_lines = true;
@@ -1122,12 +1180,12 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
 type Placement = (usize, f64, f64, Orientation);
 
 /// The copies to place, `quantity` of every part, in the order they are
-/// placed, and for every part whether it is engraved.
+/// placed; `raster` tells for every part whether it is engraved.
 fn nesting_order(
-    project: &Project,
-    parts: &[Part],
+    parts: &[&Part],
+    raster: &[bool],
     quantity: u32,
-) -> Result<(Vec<usize>, Vec<bool>), ComposeError> {
+) -> Result<Vec<usize>, ComposeError> {
     let mut instances: Vec<usize> = (0..parts.len())
         .flat_map(|p| std::iter::repeat_n(p, quantity.max(1) as usize))
         .collect();
@@ -1138,28 +1196,19 @@ fn nesting_order(
     // overscan at both ends of every line, so they are lined up side by side
     // (few lines) before the cut parts fill the rest. Then largest first;
     // ties keep the drawing order.
-    let engraved = raster_objects(project)?;
-    let raster: Vec<bool> = parts
-        .iter()
-        .map(|p| {
-            p.objects
-                .iter()
-                .any(|o| engraved.get(*o).copied().unwrap_or(false))
-        })
-        .collect();
     instances.sort_by(|a, b| {
         let area = |p: usize| parts[p].bounds[2] * parts[p].bounds[3];
         raster[*b]
             .cmp(&raster[*a])
             .then(area(*b).total_cmp(&area(*a)))
     });
-    Ok((instances, raster))
+    Ok(instances)
 }
 
 /// Places the copies one after another into the free rectangles of the
 /// sheet. Returns the placements and how many copies did not fit.
 fn place_instances(
-    parts: &[Part],
+    parts: &[&Part],
     raster: &[bool],
     instances: Vec<usize>,
     settings: &NestSettings,
@@ -3210,6 +3259,72 @@ mod tests {
         let p = &nested.project;
         assert!(p.width_mm <= 990.0 + 1e-3 && p.height_mm <= 590.0 + 1e-3);
         ltt::prepare(p).unwrap();
+    }
+
+    #[test]
+    fn nesting_arranges_the_parts_of_all_loaded_files() {
+        let file = |w: u32, h: u32| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="none" stroke="red" stroke-width="0.1"/></svg>"#
+            )
+        };
+        let first = Project {
+            svg: file(60, 40),
+            part_name: "A".into(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 60.0,
+            height_mm: 40.0,
+            ..Default::default()
+        };
+        // Each further file is a part of its own; the second stays active.
+        let (two, _) = add_part(&first, "B", &file(50, 30), Vec::new()).unwrap();
+        let (mut three, _) = add_part(&two, "C", &file(30, 30), Vec::new()).unwrap();
+        three.select_part(1);
+        let area = [10.0, 10.0, 100.0, 80.0];
+        let settings = NestSettings {
+            area_mm: area,
+            gap_mm: 2.0,
+            quantity: 1,
+            rotation: NestRotation::None,
+        };
+        let nested = nest(&three, &settings).unwrap();
+        assert_eq!((nested.placed, nested.missing), (3, 0));
+        let p = &nested.project;
+        assert_eq!(p.active_part, 1);
+        let all = p.all_parts();
+        let names: Vec<&str> = all.iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"]);
+        let rects: Vec<[f32; 4]> = all
+            .iter()
+            .map(|q| [q.x_mm, q.y_mm, q.width_mm, q.height_mm])
+            .collect();
+        for (i, [x, y, w, h]) in rects.iter().enumerate() {
+            assert!(*x >= 10.0 - 0.01 && *y >= 10.0 - 0.01, "{rects:?}");
+            assert!(x + w <= 110.01 && y + h <= 90.01, "{rects:?}");
+            for [ox, oy, ow, oh] in &rects[i + 1..] {
+                let apart = x + w <= ox + 0.01
+                    || ox + ow <= x + 0.01
+                    || y + h <= oy + 0.01
+                    || oy + oh <= y + 0.01;
+                assert!(apart, "{rects:?}");
+            }
+            ltt::prepare(&p.part_view(&all[i])).unwrap();
+        }
+        // Every file nested with two copies keeps its copies in its part.
+        let twice = nest(
+            &three,
+            &NestSettings {
+                area_mm: [0.0, 0.0, 300.0, 100.0],
+                quantity: 2,
+                ..settings
+            },
+        )
+        .unwrap();
+        assert_eq!((twice.placed, twice.missing), (6, 0));
+        for part in twice.project.all_parts() {
+            assert_eq!(selection::objects(&part.svg).unwrap().len(), 2);
+        }
     }
 
     #[test]

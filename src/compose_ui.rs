@@ -757,12 +757,8 @@ impl ComposeUi {
                 n.area_mm = NestSettings::default().area_mm;
             }
             if ui.button(tr("Fläche des Motivs")).clicked() {
-                n.area_mm = [
-                    project.x_mm as f64,
-                    project.y_mm as f64,
-                    project.width_mm as f64,
-                    project.height_mm as f64,
-                ];
+                // Alle geladenen Dateien, nicht nur das gewählte Teil.
+                n.area_mm = project.bounds().map(f64::from);
             }
         });
         crate::form::caption(

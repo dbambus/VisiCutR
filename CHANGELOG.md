@@ -5,6 +5,14 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
 
 ## Unveröffentlicht
 
+- **„Bad length“ am Laser ohne „Alles in eine Datei“:** Bei mehreren
+  Aufträgen kam die Verbindung für den zweiten, während der Laser den
+  ersten noch las. Er brach den ersten dann mit „Bad length“ ab und legte
+  keinen zweiten an. Jetzt wartet VisiCutR nach jedem Auftrag, auf den noch
+  einer folgt, bis der Laser die Verbindung schließt (höchstens 30 s), und
+  sendet den nächsten erst 2 s danach. Ein einzelner Auftrag wird wie
+  bisher sofort abgeschlossen.
+
 Korrekturen aus dem Audit von 1.0.4.
 
 - **Nur Zeichenfläche heißt nur Zeichenfläche:** Ragt eine Zeichnung über

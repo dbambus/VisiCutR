@@ -150,7 +150,9 @@
    Pro aktivem Verfahren entsteht **ein eigener Auftrag**, maximal vier:
    **Engrav_… → Eng3D_… → Mark_… → Cut_…**. Diese Präfixe stehen auch im Gerätenamen
    (maximal 15 ASCII-Zeichen). Jeder Auftrag erhält eine eigene TCP-Verbindung
-   und muss am Gerät separat gestartet werden. Es gibt keinen Autostart.
+   und muss am Gerät separat gestartet werden. Die nächste Verbindung beginnt
+   erst, wenn der Laser die vorige geschlossen hat (höchstens 30 s Wartezeit),
+   und 2 s danach. Es gibt keinen Autostart.
    Bei einem Fehler wird gestoppt und die App nennt bereits übertragene
    Aufträge; es gibt keine automatische Wiederholung. Beim Export mehrerer
    Aufträge wird ein Zielordner für die einzelnen `.ltt`-Dateien gewählt.

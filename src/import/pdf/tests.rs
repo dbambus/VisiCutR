@@ -184,7 +184,7 @@ fn warns_about_further_pages() {
     .unwrap();
     assert_eq!(
         imported.warnings,
-        vec!["PDF enthält 3 Seiten; nur Seite 1 wurde importiert".to_string()]
+        vec!["PDF enthält 3 Seiten; Seite 1 wurde importiert".to_string()]
     );
     // Only page 1 is drawn: it is the one with the red rectangle.
     assert!(imported.svg.contains("#ff0000"));
@@ -370,4 +370,101 @@ fn a_page_is_one_drawing_when_nesting() {
             .len(),
         6
     );
+}
+
+#[test]
+fn imports_the_chosen_page() {
+    let imported = convert_page(
+        pdf(
+            &["1 0 1 RG 0 0 m 10 10 l S", DRAWING],
+            [0.0, 0.0, 300.0, 200.0],
+            "",
+        ),
+        Some(1),
+    )
+    .unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    assert!(
+        imported.svg.contains("#ff0000"),
+        "page 2 has the red drawing"
+    );
+    assert!(!imported.svg.contains("#ff00ff"), "page 1 is not drawn");
+}
+
+#[test]
+fn lists_page_sizes_and_draws_previews_in_batches() {
+    let data = pdf(
+        &[
+            DRAWING,
+            "0 0 0 RG 0 0 m 10 10 l S",
+            "0 0 0 RG 0 0 m 5 5 l S",
+        ],
+        [0.0, 0.0, 72.0, 144.0],
+        "",
+    );
+    let sizes = page_sizes_here(data.clone()).unwrap();
+    assert_eq!(sizes.len(), 3);
+    assert!((sizes[0].width_mm - 25.4).abs() < 0.01);
+    assert!((sizes[0].height_mm - 50.8).abs() < 0.01);
+
+    // Pages 2 and 3, and one beyond the end that is simply missing.
+    let previews = previews_here(data, 1, 3).unwrap();
+    assert_eq!(previews.len(), 3);
+    let png = previews[0].as_ref().expect("preview");
+    let image = image::load_from_memory(png).unwrap();
+    assert_eq!(image.height(), PREVIEW_PIXELS as u32);
+    assert_eq!(image.width(), PREVIEW_PIXELS as u32 / 2);
+    assert!(previews[1].is_some());
+    assert!(previews[2].is_none());
+}
+
+#[test]
+fn hostile_page_sizes_become_a4() {
+    let a4 = PdfPageSize {
+        width_mm: 210.0,
+        height_mm: 297.0,
+    };
+    for (width_mm, height_mm) in [
+        (f32::NAN, 100.0),
+        (100.0, f32::INFINITY),
+        (0.0, 100.0),
+        (-5.0, 100.0),
+        (1e30, 100.0),
+    ] {
+        let size = PdfPageSize {
+            width_mm,
+            height_mm,
+        };
+        assert_eq!(size.sanitized(), a4, "{width_mm} × {height_mm}");
+    }
+    let fine = PdfPageSize {
+        width_mm: 800.0,
+        height_mm: 600.0,
+    };
+    assert_eq!(fine.sanitized(), fine);
+}
+
+#[test]
+fn degenerate_media_box_gives_no_preview_and_no_panic() {
+    let data = pdf(&[DRAWING, DRAWING], [0.0, 0.0, 0.0, 0.0], "");
+    let sizes = page_sizes_here(data.clone()).unwrap();
+    assert_eq!(sizes.len(), 2);
+    let previews = previews_here(data, 0, 2).unwrap();
+    assert_eq!(previews.len(), 2);
+}
+
+#[test]
+fn previews_of_broken_file_fail_as_a_whole_without_panic() {
+    assert!(previews_here(b"%PDF-1.4 garbage".to_vec(), 0, 8).is_err());
+    assert!(page_sizes_here(b"%PDF-1.4 garbage".to_vec()).is_err());
+}
+
+#[test]
+fn chosen_page_is_remembered_per_file() {
+    let path = Path::new("/nowhere/several-pages.pdf");
+    assert_eq!(chosen_page(path), None);
+    choose_pdf_page(path, 2);
+    assert_eq!(chosen_page(path), Some(2));
+    assert!(is_pdf(Path::new("a/B.PDF")));
+    assert!(!is_pdf(Path::new("a/b.eps")));
 }

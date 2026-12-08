@@ -585,7 +585,7 @@
   "PDF enthält Masken; Masken lassen sich nicht schneiden, zum Schneiden vorher in echte Pfade umwandeln": "PDF bevat maskers; maskers kunnen niet worden gesneden, zet ze vóór het snijden om in echte paden",
   "PDF enthält eine nicht unterstützte Schrift; Text fehlt eventuell": "PDF bevat een niet-ondersteund lettertype; tekst ontbreekt mogelijk",
   "PDF enthält keine Seiten": "PDF bevat geen pagina's",
-  "PDF enthält {count} Seiten; nur Seite 1 wurde importiert": "PDF bevat {count} pagina's; alleen pagina 1 is geïmporteerd",
+  "PDF enthält {count} Seiten; Seite {page} wurde importiert": "PDF bevat {count} pagina's; pagina {page} is geïmporteerd",
   "PDF ist beschädigt und konnte nicht gelesen werden": "PDF is beschadigd en kon niet worden gelezen",
   "PDF ist verschlüsselt oder passwortgeschützt; bitte eine ungeschützte Kopie speichern": "PDF is versleuteld of met een wachtwoord beveiligd; sla een onbeveiligde kopie op",
   "PDF konnte nicht gelesen werden: {error}": "PDF kon niet worden gelezen: {error}",
@@ -1118,5 +1118,13 @@
   "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "De eigen materiaalbibliotheek wordt vervangen door de FAU-standaard. De opgeslagen eigen bibliotheek blijft als materials.json.bak in de instellingenmap bewaard.",
   "FAU-Materialbibliothek wiederherstellen?": "FAU-materiaalbibliotheek herstellen?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Niet-opgeslagen wijzigingen in de bibliotheek gaan verloren.",
-  "Wiederherstellen": "Herstellen"
+  "Wiederherstellen": "Herstellen",
+  "PDF-Seiten werden gelesen …": "PDF-pagina's worden gelezen …",
+  "Welche Seite importieren?": "Welke pagina importeren?",
+  "„{name}“ hat {count} Seiten; importiert wird eine davon.": "‘{name}’ heeft {count} pagina's; er wordt er één geïmporteerd.",
+  "Vorschau nur für die ersten {count} Seiten": "Voorbeeld alleen voor de eerste {count} pagina's",
+  "Seite {page} importieren": "Pagina {page} importeren",
+  "Seite {page}": "Pagina {page}",
+  "keine Vorschau": "geen voorbeeld",
+  "Import abgebrochen": "Importeren geannuleerd"
 }

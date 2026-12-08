@@ -12,7 +12,7 @@ eigenen Rahmen zu bauen, ist nicht vorgesehen.
 |---|---|---|
 | **Statuszeile** (`messages.status`) | Rückmeldung nach einer Aktion, nichts zu entscheiden | „Auf den Bauraum skaliert (75,0 %)“ |
 | **Banner über dem Arbeitsbett** | Zustand des Projekts, solange er besteht | Motiv außerhalb des Betts, Motiv größer als der Bauraum |
-| **Hinweis** (`messages.alert`, `alert_dialog`) | Etwas ist passiert, der Anwender soll es lesen; nur „OK“ | „PDF enthält 2 Seiten; nur Seite 1 wurde importiert“ |
+| **Hinweis** (`messages.alert`, `alert_dialog`) | Etwas ist passiert, der Anwender soll es lesen; nur „OK“ | „PDF enthält 2 Seiten; Seite 1 wurde importiert“ |
 | **Rückfrage** (`pending.*`, eigener `…_dialog`) | Der Anwender muss wählen, bevor es weitergeht | Senden, Bauraum überschritten, Dateien ersetzen |
 
 Was sich mit einer Statuszeile sagen lässt, wird kein Dialog.

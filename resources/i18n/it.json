@@ -585,7 +585,7 @@
   "PDF enthält Masken; Masken lassen sich nicht schneiden, zum Schneiden vorher in echte Pfade umwandeln": "Il PDF contiene maschere; le maschere non si possono tagliare, per tagliare convertile prima in tracciati veri",
   "PDF enthält eine nicht unterstützte Schrift; Text fehlt eventuell": "Il PDF contiene un font non supportato; il testo potrebbe mancare",
   "PDF enthält keine Seiten": "Il PDF non contiene pagine",
-  "PDF enthält {count} Seiten; nur Seite 1 wurde importiert": "Il PDF contiene {count} pagine; è stata importata solo la pagina 1",
+  "PDF enthält {count} Seiten; Seite {page} wurde importiert": "Il PDF contiene {count} pagine; è stata importata la pagina {page}",
   "PDF ist beschädigt und konnte nicht gelesen werden": "Il PDF è danneggiato e non è stato possibile leggerlo",
   "PDF ist verschlüsselt oder passwortgeschützt; bitte eine ungeschützte Kopie speichern": "Il PDF è crittografato o protetto da password; salva una copia non protetta",
   "PDF konnte nicht gelesen werden: {error}": "Impossibile leggere il PDF: {error}",
@@ -1118,5 +1118,13 @@
   "Die eigene Materialbibliothek wird durch die FAU-Vorgabe ersetzt. Die gesicherte eigene bleibt als materials.json.bak im Einstellungsordner erhalten.": "La propria libreria dei materiali viene sostituita da quella predefinita FAU. Quella salvata resta come materials.json.bak nella cartella delle impostazioni.",
   "FAU-Materialbibliothek wiederherstellen?": "Ripristinare la libreria dei materiali FAU?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Le modifiche non salvate alla libreria andranno perse.",
-  "Wiederherstellen": "Ripristina"
+  "Wiederherstellen": "Ripristina",
+  "PDF-Seiten werden gelesen …": "Lettura delle pagine del PDF …",
+  "Welche Seite importieren?": "Quale pagina importare?",
+  "„{name}“ hat {count} Seiten; importiert wird eine davon.": "«{name}» ha {count} pagine; ne verrà importata una.",
+  "Vorschau nur für die ersten {count} Seiten": "Anteprima solo per le prime {count} pagine",
+  "Seite {page} importieren": "Importa pagina {page}",
+  "Seite {page}": "Pagina {page}",
+  "keine Vorschau": "nessuna anteprima",
+  "Import abgebrochen": "Importazione annullata"
 }

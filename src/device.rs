@@ -280,12 +280,25 @@ impl Default for LaserDevice {
 }
 
 impl LaserDevice {
-    /// The FAU FabLab configuration shipped with VisiCut settings.
+    /// The FAU FabLab configuration shipped with VisiCut settings, with the
+    /// current camera (Raspberry Pi Camera v3) and its calibration.
     pub fn fau() -> Self {
-        let mut devices = from_visicut_xml(include_str!("../reference/FAU-LTT-iLaser-4000.xml"))
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Camera {
+            camera_url: String,
+            camera_calibration: CameraCalibration,
+            camera_markers: Vec<[f64; 2]>,
+        }
+        let mut device = from_visicut_xml(include_str!("../reference/FAU-LTT-iLaser-4000.xml"))
             .expect("mitgeliefertes FAU-Gerät ist lesbar");
-        devices.description = "FAU FabLab".into();
-        devices
+        let camera: Camera = serde_json::from_str(include_str!("../resources/fau-camera.json"))
+            .expect("mitgelieferte FAU-Kamera ist lesbar");
+        device.description = "FAU FabLab".into();
+        device.camera_url = camera.camera_url;
+        device.camera_calibration = Some(camera.camera_calibration);
+        device.camera_markers = camera.camera_markers;
+        device
     }
 
     pub fn validate(&self) -> Result<(), DeviceError> {
@@ -994,8 +1007,21 @@ mod tests {
         );
         assert!(device.rotary_axis);
         assert!(device.job_sent_text.contains("Autofokus"));
-        assert_eq!(device.camera_url, "https://marvin.fablab.fau.de/image");
+        assert_eq!(
+            device.camera_url,
+            "http://lasercam.lab.fablab.uni-erlangen.de:8080/?action=snapshot"
+        );
+        device.validate().unwrap();
         let calibration = device.camera_calibration.unwrap();
+        assert_eq!(calibration.reference_points.len(), 13);
+        assert_eq!(calibration.picture_size, Some([4608, 2592]));
+        assert_eq!(calibration.lens.unwrap().profile, "rpi-v3");
+        assert_eq!(device.camera_markers, calibration.marker_points);
+        // The VisiCut file itself still carries the old camera.
+        let visicut =
+            from_visicut_xml(include_str!("../reference/FAU-LTT-iLaser-4000.xml")).unwrap();
+        assert_eq!(visicut.camera_url, "https://marvin.fablab.fau.de/image");
+        let calibration = visicut.camera_calibration.unwrap();
         assert_eq!(calibration.reference_points.len(), 6);
         assert_eq!(calibration.reference_points[0], [200.0, 120.0]);
         assert_eq!(calibration.view_points[1], [1994.0, 1759.0]);

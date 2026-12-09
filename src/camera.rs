@@ -1651,8 +1651,12 @@ mod tests {
         );
     }
 
+    /// The calibration VisiCut stored in FAU-LTT-iLaser-4000.xml.
     fn fau() -> CameraCalibration {
-        LaserDevice::fau().camera_calibration.unwrap()
+        crate::device::from_visicut_xml(include_str!("../reference/FAU-LTT-iLaser-4000.xml"))
+            .unwrap()
+            .camera_calibration
+            .unwrap()
     }
 
     #[test]

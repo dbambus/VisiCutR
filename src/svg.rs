@@ -935,8 +935,8 @@ fn sub_svg(data: &[u8]) -> Option<usvg::ImageKind> {
         .map(usvg::ImageKind::SVG)
 }
 
-/// Bounding box of the drawing without stroke widths as fractions of the
-/// page, `[left, top, right, bottom]`; the whole page `[0, 0, 1, 1]` for
+/// Bounding box of what is drawn (without stroke widths, clip paths
+/// applied) as fractions of the page, `[left, top, right, bottom]`; the whole page `[0, 0, 1, 1]` for
 /// documents without content or that cannot be read. The placement is
 /// checked every frame, so results are cached by document content.
 pub fn content_fraction(source: &str) -> [f32; 4] {
@@ -979,7 +979,9 @@ fn measure_content(source: &str) -> Option<[f32; 4]> {
     if !tree.root().has_children() {
         return None;
     }
-    let bbox = tree.root().abs_bounding_box();
+    // Clipped away parts do not count: PDF diagrams often draw curves far
+    // past the page and clip them to the plot area.
+    let bbox = visible_union(tree.root(), &|node| Some(node.abs_bounding_box()))?;
     Some([
         bbox.left() / size.width(),
         bbox.top() / size.height(),
@@ -1049,6 +1051,20 @@ mod tests {
         let [w, h] = super::natural_size_mm(svg).unwrap();
         assert!((w - 50.0).abs() < 0.01 && (h - 20.0).abs() < 0.01);
         assert!(super::natural_size_mm("kein svg").is_none());
+    }
+
+    #[test]
+    fn content_fraction_leaves_out_what_a_clip_path_hides() {
+        // Like a PDF diagram: the curve reaches far past the page and is
+        // clipped to the plot area. The page could otherwise not be moved
+        // to the bed's origin.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><clipPath id="c"><rect x="20" y="30" width="40" height="20"/></clipPath><g clip-path="url(#c)"><path d="M -500 -300 L 600 400" stroke="black"/></g></svg>"#;
+        let f = super::content_fraction(svg);
+        let want = [0.2, 0.3, 0.6, 0.5];
+        assert!(
+            f.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+            "{f:?}"
+        );
     }
 
     #[test]

@@ -1116,8 +1116,10 @@
   "FAU-Materialbibliothek wiederherstellen?": "Restore the FAU material library?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Unsaved changes to the library will be lost.",
   "Wiederherstellen": "Restore",
-  "{count} Objekte gewählt:": "{count} objects selected:",
+  "{count} gewählt:": "{count} selected:",
   "Zuordnen": "Assign",
-  "Auswahl aufheben": "Clear selection",
-  "Mehrere Objekte wählen: ⌘/Strg-Klick oder Shift-Klick auf die Namen.": "Select several objects: ⌘/Ctrl-click or Shift-click their names."
+  "Auswahl aufheben (Esc)": "Clear selection (Esc)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Select several objects: ⌘/Ctrl- or Shift-click, in the list or on the workspace.",
+  "Zuordnen ({count} Objekte)": "Assign ({count} objects)",
+  "Aufheben": "Clear"
 }

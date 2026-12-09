@@ -1116,8 +1116,10 @@
   "FAU-Materialbibliothek wiederherstellen?": "FAU-materiaalbibliotheek herstellen?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Niet-opgeslagen wijzigingen in de bibliotheek gaan verloren.",
   "Wiederherstellen": "Herstellen",
-  "{count} Objekte gewählt:": "{count} objecten geselecteerd:",
+  "{count} gewählt:": "{count} geselecteerd:",
   "Zuordnen": "Toewijzen",
-  "Auswahl aufheben": "Selectie opheffen",
-  "Mehrere Objekte wählen: ⌘/Strg-Klick oder Shift-Klick auf die Namen.": "Meerdere objecten kiezen: ⌘/Ctrl-klik of Shift-klik op de namen."
+  "Auswahl aufheben (Esc)": "Selectie opheffen (Esc)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Meerdere objecten kiezen: ⌘/Ctrl- of Shift-klik, in de lijst of op het werkvlak.",
+  "Zuordnen ({count} Objekte)": "Toewijzen ({count} objecten)",
+  "Aufheben": "Wissen"
 }

@@ -23,7 +23,7 @@ pub fn operation_title(operation: Operation) -> &'static str {
 }
 
 /// Assignment of an object in the individual mode; `None` ignores it.
-fn assignment_title(operation: Option<Operation>) -> &'static str {
+pub fn assignment_title(operation: Option<Operation>) -> &'static str {
     operation.map_or_else(|| tr("Ignorieren"), operation_title)
 }
 
@@ -1821,6 +1821,52 @@ impl JobUi {
         }
     }
 
+    /// In „Einzeln“ gewählte Objekte, aufsteigend.
+    pub fn selected_objects(&self) -> &[usize] {
+        &self.selected_objects
+    }
+
+    /// Klick auf der Arbeitsfläche: `object` allein wählen, mit `toggle`
+    /// (⌘/Strg oder Shift) hinzufügen oder entfernen; ein Klick neben die
+    /// Objekte hebt die Auswahl auf.
+    pub fn click_object(&mut self, object: Option<usize>, toggle: bool) {
+        match object {
+            Some(i) if toggle => {
+                click_selection(
+                    &mut self.selected_objects,
+                    &mut self.selection_anchor,
+                    i,
+                    true,
+                    false,
+                );
+            }
+            Some(i) => {
+                self.selected_objects = vec![i];
+                self.selection_anchor = Some(i);
+            }
+            None if toggle => {}
+            None => self.clear_object_selection(),
+        }
+    }
+
+    /// Rechtsklick: ein nicht gewähltes Objekt wird allein gewählt, damit das
+    /// Kontextmenü für das Objekt unter der Maus gilt.
+    pub fn context_object(&mut self, object: usize) {
+        if !self.selected_objects.contains(&object) {
+            self.click_object(Some(object), false);
+        }
+    }
+
+    pub fn clear_object_selection(&mut self) {
+        self.selected_objects.clear();
+        self.selection_anchor = None;
+    }
+
+    /// Ordnet alle gewählten Objekte `operation` zu (`None`: ignorieren).
+    pub fn assign_selected(&self, project: &mut Project, operation: Option<Operation>) {
+        assign_all(self.active(), project, &self.selected_objects, operation);
+    }
+
     /// Objekt, das im Kontextmenü der Objektliste gelöscht wurde.
     pub fn take_deleted_object(&mut self) -> Option<usize> {
         self.delete_object.take()
@@ -1869,8 +1915,7 @@ impl JobUi {
     pub fn processing(&mut self, ui: &mut egui::Ui, project: &mut Project, dirty: &mut bool) {
         if self.document.refresh(&project.svg) {
             // Andere Objekte: die alte Auswahl passt nicht mehr.
-            self.selected_objects.clear();
-            self.selection_anchor = None;
+            self.clear_object_selection();
         }
         crate::form::section(ui, tr("Objektzuordnung"), |ui| {
             if project.part_count() > 1 {
@@ -1976,9 +2021,11 @@ impl JobUi {
         let count = self.document.objects.len();
         self.selected_objects.retain(|o| *o < count);
         let selection = self.selected_objects.clone();
+        let mut clear = false;
         if selection.len() > 1 {
-            ui.horizontal(|ui| {
-                ui.label(tr!("{count} Objekte gewählt:", count = selection.len()));
+            // Muss in die feste Breite der Seitenleiste passen; bricht sonst um.
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("{count} gewählt:", count = selection.len()));
                 crate::form::Dropdown::from_id_salt("objects-selection")
                     .width(90.0)
                     .selected_text(tr("Zuordnen"))
@@ -1994,15 +2041,17 @@ impl JobUi {
                             }
                         }
                     });
-                if ui.button(tr("Auswahl aufheben")).clicked() {
-                    self.selected_objects.clear();
-                    self.selection_anchor = None;
-                }
+                clear = ui
+                    .button(tr("Aufheben"))
+                    .on_hover_text(tr("Auswahl aufheben (Esc)"))
+                    .clicked();
             });
         } else if count > 1 {
             crate::form::caption(
                 ui,
-                tr("Mehrere Objekte wählen: ⌘/Strg-Klick oder Shift-Klick auf die Namen."),
+                tr(
+                    "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.",
+                ),
             );
         }
         let mut clicked = None;
@@ -2087,6 +2136,9 @@ impl JobUi {
                     }
                 }
             });
+        if clear {
+            self.clear_object_selection();
+        }
         if let Some(i) = clicked {
             let modifiers = ui.input(|input| input.modifiers);
             click_selection(

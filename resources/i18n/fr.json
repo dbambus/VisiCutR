@@ -1116,8 +1116,10 @@
   "FAU-Materialbibliothek wiederherstellen?": "Restaurer la bibliothèque de matériaux FAU ?",
   "Ungesicherte Änderungen an der Bibliothek gehen verloren.": "Les modifications non enregistrées de la bibliothèque seront perdues.",
   "Wiederherstellen": "Restaurer",
-  "{count} Objekte gewählt:": "{count} objets sélectionnés :",
+  "{count} gewählt:": "{count} sélectionnés :",
   "Zuordnen": "Attribuer",
-  "Auswahl aufheben": "Désélectionner",
-  "Mehrere Objekte wählen: ⌘/Strg-Klick oder Shift-Klick auf die Namen.": "Sélectionner plusieurs objets : ⌘/Ctrl-clic ou Maj-clic sur les noms."
+  "Auswahl aufheben (Esc)": "Désélectionner (Échap)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Sélectionner plusieurs objets : ⌘/Ctrl-clic ou Maj-clic, dans la liste ou sur la zone de travail.",
+  "Zuordnen ({count} Objekte)": "Attribuer ({count} objets)",
+  "Aufheben": "Effacer"
 }

@@ -150,6 +150,18 @@ pub(super) enum Job {
     /// The PDF file, base64-encoded.
     Pdf {
         data: String,
+        /// 0-based page chosen by the user; `None`: the first page.
+        page: Option<usize>,
+    },
+    /// Sizes of all pages; the PDF file, base64-encoded.
+    PdfPageSizes {
+        data: String,
+    },
+    /// Previews of the pages `first..first + count`.
+    PdfPreviews {
+        data: String,
+        first: usize,
+        count: usize,
     },
 }
 
@@ -158,12 +170,29 @@ pub(super) enum Output {
     Drawing(plf::Drawing),
     Rendered(plf::Rendered),
     Drawn { svg: String, warnings: Vec<String> },
+    PageSizes(Vec<super::pdf::PdfPageSize>),
+    Previews(Vec<Option<Vec<u8>>>),
 }
 
 impl Job {
-    pub(super) fn pdf(data: &[u8]) -> Self {
+    pub(super) fn pdf(data: &[u8], page: Option<usize>) -> Self {
         Job::Pdf {
             data: base64::engine::general_purpose::STANDARD.encode(data),
+            page,
+        }
+    }
+
+    pub(super) fn pdf_page_sizes(data: &[u8]) -> Self {
+        Job::PdfPageSizes {
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+        }
+    }
+
+    pub(super) fn pdf_previews(data: &[u8], first: usize, count: usize) -> Self {
+        Job::PdfPreviews {
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+            first,
+            count,
         }
     }
 
@@ -177,14 +206,26 @@ impl Job {
                 psvg,
                 saved,
             } => plf::parametric_here(source, psvg, saved, limit).map(Output::Rendered),
-            Job::Pdf { data } => {
+            Job::Pdf { data, page } => {
                 let data = base64::engine::general_purpose::STANDARD
                     .decode(data)
                     .map_err(|e| ImportError::Encoding(e.to_string()))?;
-                super::pdf::convert_here(data).map(|imported| Output::Drawn {
+                super::pdf::convert_here(data, page).map(|imported| Output::Drawn {
                     svg: imported.svg,
                     warnings: imported.warnings,
                 })
+            }
+            Job::PdfPageSizes { data } => {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|e| ImportError::Encoding(e.to_string()))?;
+                super::pdf::page_sizes_here(data).map(Output::PageSizes)
+            }
+            Job::PdfPreviews { data, first, count } => {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|e| ImportError::Encoding(e.to_string()))?;
+                super::pdf::previews_here(data, first, count).map(Output::Previews)
             }
         }
     }

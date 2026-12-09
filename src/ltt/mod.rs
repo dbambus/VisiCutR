@@ -843,14 +843,15 @@ fn vector_part_paths(
         None => part.vector_paths(source)?,
     };
     // Accepted overflow: only what lies on the bed is cut.
+    let clip_to_bed = project.clips();
     let script = match script {
-        Some(script) if project.clip_to_bed => {
+        Some(script) if clip_to_bed => {
             let clipped = clip_script(script);
             paths = clipped.iter().map(|p| p.points.clone()).collect();
             Some(clipped)
         }
         script => {
-            if project.clip_to_bed {
+            if clip_to_bed {
                 paths = paths
                     .iter()
                     .flat_map(|path| geometry::clip_to_rect(path, BED_RECT))
@@ -859,7 +860,7 @@ fn vector_part_paths(
             script
         }
     };
-    if project.clip_to_bed && paths.is_empty() {
+    if clip_to_bed && paths.is_empty() {
         return Err(LttError::ClippedAway);
     }
     // Optional: parts that run along an earlier line of this step are
@@ -1251,7 +1252,7 @@ pub fn engravings_at_edge(project: &Project) -> Vec<EdgeEngraving> {
         .all_parts()
         .iter()
         .enumerate()
-        .filter(|(_, part)| !part.clip_to_bed)
+        .filter(|(_, part)| !project.part_clips(part))
         .filter_map(|(index, part)| {
             let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
             let [left, _, right, _] = crate::project::content_on_bed(
@@ -1301,7 +1302,7 @@ pub fn trimmed_engravings(project: &Project) -> Vec<TrimmedEngraving> {
     project
         .all_parts()
         .iter()
-        .filter(|part| part.clip_to_bed)
+        .filter(|part| project.part_clips(part))
         .filter_map(|part| {
             let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
             let [left, top, right, bottom] = crate::project::content_on_bed(
@@ -1349,7 +1350,7 @@ fn append_raster_part(
     let pitch = part.raster.pitch();
     // Accepted overflow: only the bed is rendered, minus the room the
     // engrave line shift needs at the left and right edge.
-    let clip = project.clip_to_bed.then(|| {
+    let clip = project.clips().then(|| {
         let dpi = MACHINE_DPI / pitch as f64;
         let spare = raster_spare_px(&project.machine, &part.sets, part.shift_px, dpi);
         let px = |mm: f64| (mm * dpi / 25.4).floor();
@@ -1759,35 +1760,15 @@ fn render_raster(
 /// VisiCut's GraphicSet.getBoundingBox. usvg counts the position of an image
 /// twice in its bounding box, so images use their size and transform.
 fn content_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
-    let mut bounds: Option<tiny_skia::Rect> = None;
-    let mut add = |rect: Option<tiny_skia::Rect>| {
-        if let Some(rect) = rect {
-            bounds = Some(match bounds {
-                Some(b) => tiny_skia::Rect::from_ltrb(
-                    b.left().min(rect.left()),
-                    b.top().min(rect.top()),
-                    b.right().max(rect.right()),
-                    b.bottom().max(rect.bottom()),
-                )
-                .unwrap_or(b),
-                None => rect,
-            });
+    // Clip paths count: a drawing clipped to its canvas is not rendered
+    // beyond it, so the engraving area does not reach there either.
+    crate::svg::visible_union(group, &|node| match node {
+        usvg::Node::Image(image) => {
+            tiny_skia::Rect::from_xywh(0.0, 0.0, image.size().width(), image.size().height())
+                .and_then(|r| r.transform(image.abs_transform()))
         }
-    };
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(group) => add(content_bounds(group)),
-            usvg::Node::Image(image) => add(tiny_skia::Rect::from_xywh(
-                0.0,
-                0.0,
-                image.size().width(),
-                image.size().height(),
-            )
-            .and_then(|r| r.transform(image.abs_transform()))),
-            node => add(Some(node.abs_stroke_bounding_box())),
-        }
-    }
-    bounds
+        node => Some(node.abs_stroke_bounding_box()),
+    })
 }
 
 /// VisiCut's `VectorPartScriptInterface`: the script once per pass (every
@@ -2145,6 +2126,61 @@ mod tests {
     }
 
     #[test]
+    fn objects_beyond_the_canvas_are_not_lasered_after_clipping() {
+        // Page 100×50 mm. The workspace only shows the page; an object at
+        // x = 150 was cut and engraved anyway (audit 1.0.4, M2).
+        let page = |extra: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="black" stroke="red"/>{extra}</svg>"#
+            )
+        };
+        let outside = r#"<rect x="150" y="10" width="20" height="20" fill="black" stroke="red"/>"#;
+        let clipped = crate::svg_import::clip_to_canvas(&page(outside)).expect("reaches beyond");
+        for operation in [Operation::Cut, Operation::Engrave] {
+            let job = |svg: String| {
+                let project = Project {
+                    svg,
+                    x_mm: 100.0,
+                    y_mm: 100.0,
+                    width_mm: 100.0,
+                    height_mm: 50.0,
+                    operation,
+                    ..Default::default()
+                };
+                prepare(&project)
+                    .unwrap()
+                    .jobs
+                    .into_iter()
+                    .map(|j| j.bytes)
+                    .collect::<Vec<_>>()
+            };
+            assert!(job(page(outside)) != job(page("")), "{operation:?}");
+            assert!(job(clipped.clone()) == job(page("")), "{operation:?}");
+        }
+        // An object half on the page is cut at the page edge (x = 200 mm on
+        // the bed) plus half the stroke width and half a pixel (0.63 mm), so
+        // outlines flush with the edge stay whole.
+        let half = crate::svg_import::clip_to_canvas(&page(
+            r#"<path d="M50 40H150" fill="none" stroke="red"/>"#,
+        ))
+        .unwrap();
+        let project = Project {
+            svg: half,
+            x_mm: 100.0,
+            y_mm: 100.0,
+            width_mm: 100.0,
+            height_mm: 50.0,
+            ..Default::default()
+        };
+        let edge = (200.7 / 25.4 * MACHINE_DPI).ceil() as i64;
+        for job in prepare(&project).unwrap().jobs {
+            for (x, _) in head_positions(&job.bytes) {
+                assert!(x <= edge, "{x} > {edge}");
+            }
+        }
+    }
+
+    #[test]
     fn every_vector_command_keeps_the_head_on_the_bed() {
         let max_x = i64::from(raw(BED_WIDTH));
         let max_y = i64::from(MAX_RAW_Y);
@@ -2329,8 +2365,8 @@ mod tests {
             source_file: None,
             parametric: None,
             text: None,
-            clip_to_bed: false,
-        });
+            clip_to_bed: None,
+        }).unwrap();
         assert_eq!(p.part_count(), 2);
         assert_eq!(p.active_part, 1);
         let job = prepare(&p).unwrap();
@@ -3032,7 +3068,7 @@ mod tests {
         ] {
             let mut p = oversized(operation, paint);
             assert!(prepare(&p).is_err());
-            p.clip_to_bed = true;
+            p.clip_to_bed = Some(p.consent_now());
             let prepared = prepare(&p).unwrap_or_else(|e| panic!("{operation:?}: {e}"));
             assert!(
                 prepared
@@ -3137,7 +3173,7 @@ mod tests {
         cut.operation = Operation::Cut;
         assert!(engravings_at_edge(&cut).is_empty());
         let mut clipped = engraving(0.0, 50.0);
-        clipped.clip_to_bed = true;
+        clipped.clip_to_bed = Some(clipped.consent_now());
         assert!(engravings_at_edge(&clipped).is_empty());
         assert!(engravings_at_edge(&engraving(-10.0, 50.0)).is_empty());
         // Too wide for 1 mm on both sides: no move offered.
@@ -3163,7 +3199,7 @@ mod tests {
         let mut p = engraving(0.0);
         assert!(matches!(prepare(&p), Err(LttError::TooCloseToEdge)));
         assert!(trimmed_engravings(&p).is_empty());
-        p.clip_to_bed = true;
+        p.clip_to_bed = Some(p.consent_now());
         let trimmed = trimmed_engravings(&p);
         assert_eq!(trimmed.len(), 1);
         assert_eq!(trimmed[0].name, "Platte");
@@ -3175,13 +3211,13 @@ mod tests {
         for x_mm in [0.1, 100.0, 1000.0 - 50.0 - 0.6] {
             let mut inside = engraving(x_mm);
             assert!(prepare(&inside).is_ok(), "{x_mm}");
-            inside.clip_to_bed = true;
+            inside.clip_to_bed = Some(inside.consent_now());
             assert!(trimmed_engravings(&inside).is_empty(), "{x_mm}");
         }
         // A cut is not an engraving.
         let mut cut = engraving(0.0);
         cut.operation = Operation::Cut;
-        cut.clip_to_bed = true;
+        cut.clip_to_bed = Some(cut.consent_now());
         assert!(trimmed_engravings(&cut).is_empty());
     }
     #[test]

@@ -436,7 +436,7 @@ impl Default for NestSettings {
     fn default() -> Self {
         Self {
             area_mm: [5.0, 5.0, 990.0, 590.0],
-            gap_mm: 3.0,
+            gap_mm: 1.0,
             quantity: 1,
             rotation: NestRotation::Quarter,
         }
@@ -682,7 +682,7 @@ pub fn add_objects_as_part(
     let mut part = created.active();
     (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     let mut result = project.clone();
-    result.add_part(part);
+    result.add_part(part)?;
     Ok(result)
 }
 
@@ -717,8 +717,26 @@ pub fn paste_part(
     if let Some(view) = view {
         (part.x_mm, part.y_mm) = place_in_view(project, part.width_mm, part.height_mm, view);
     }
+    // The clipboard is foreign text: a file to reload and a folder to embed
+    // images from are only kept when a part of this project already uses
+    // them (a copy within the project). Otherwise „Neu laden“ would read
+    // any local file the clipboard names, and a parametric part would embed
+    // images from any folder without a warning (audit 1.0.4, N1 and N2).
+    let parts = project.all_parts();
+    if !parts.iter().any(|p| p.source_file == part.source_file) {
+        part.source_file = None;
+    }
+    if let Some(parametric) = &mut part.parametric {
+        let known = parts
+            .iter()
+            .filter_map(|p| p.parametric.as_ref())
+            .any(|p| p.base_dir == parametric.base_dir);
+        if !known {
+            parametric.base_dir.clear();
+        }
+    }
     let mut result = project.clone();
-    result.add_part(part);
+    result.add_part(part)?;
     result.validate_document()?;
     Ok(result)
 }
@@ -1073,8 +1091,11 @@ pub fn array(
 }
 
 /// Bounding-box nesting: copies of every part (top-level object, or object
-/// of a top-level layer) are placed into the sheet, largest first, with the
-/// free-rectangle method; parts may be turned as the settings allow.
+/// of a top-level layer) of every loaded file are placed into the sheet,
+/// largest first, with the free-rectangle method; parts may be turned as the
+/// settings allow. Each file stays a part of its own with its assignment and
+/// keeps the copies of its objects; a file none of whose objects fit is
+/// dropped.
 pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, ComposeError> {
     if project.svg.is_empty() {
         return Err(ComposeError::NoMotif);
@@ -1086,27 +1107,82 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
     if !settings.gap_mm.is_finite() || settings.gap_mm < 0.0 {
         return Err(ComposeError::NegativeGap);
     }
-    let shared = parts(project)?;
-    let parts = &shared.parts;
-    if parts.is_empty() {
+    // Every loaded file on its own; a single one is the project itself.
+    let files: Vec<Project> = if project.parts.is_empty() {
+        vec![project.clone()]
+    } else {
+        project
+            .all_parts()
+            .iter()
+            .map(|part| project.part_view(part))
+            .collect()
+    };
+    let shared = files.iter().map(parts).collect::<Result<Vec<_>, _>>()?;
+    // All parts of all files in one list, file by file.
+    let mut pieces: Vec<&Part> = Vec::new();
+    let mut owner = Vec::new();
+    let mut raster = Vec::new();
+    for (file, (view, shared)) in files.iter().zip(&shared).enumerate() {
+        let engraved = raster_objects(view)?;
+        for part in &shared.parts {
+            pieces.push(part);
+            owner.push(file);
+            raster.push(
+                part.objects
+                    .iter()
+                    .any(|o| engraved.get(*o).copied().unwrap_or(false)),
+            );
+        }
+    }
+    if pieces.is_empty() {
         return Err(ComposeError::NoParts);
     }
-    let (instances, raster) = nesting_order(project, parts, settings.quantity)?;
-    let (mut placements, missing) = place_instances(parts, &raster, instances, settings);
+    let instances = nesting_order(&pieces, &raster, settings.quantity)?;
+    let (mut placements, missing) = place_instances(&pieces, &raster, instances, settings);
     if placements.is_empty() {
         return Err(ComposeError::NothingFits);
     }
     // Output in drawing order of the parts so object numbers stay ordered.
     placements.sort_by_key(|p| p.0);
-    let NestedBody {
-        body,
-        bounds,
-        new_ids,
-    } = nested_body(project, &shared, &placements)?;
-    let mut result = with_document(project, &body, bounds)?;
-    remap(&mut result, |old| {
-        new_ids.get(old).cloned().unwrap_or_default()
-    });
+    let mut nested = Vec::new();
+    let mut first = 0;
+    for (file, (view, shared)) in files.iter().zip(&shared).enumerate() {
+        let own: Vec<Placement> = placements
+            .iter()
+            .filter(|p| owner[p.0] == file)
+            .map(|&(index, x, y, orientation)| (index - first, x, y, orientation))
+            .collect();
+        first += shared.parts.len();
+        if own.is_empty() {
+            continue;
+        }
+        let NestedBody {
+            body,
+            bounds,
+            new_ids,
+        } = nested_body(view, shared, &own)?;
+        let mut result = with_document(view, &body, bounds)?;
+        remap(&mut result, |old| {
+            new_ids.get(old).cloned().unwrap_or_default()
+        });
+        nested.push((file, result));
+    }
+    let mut result = if files.len() == 1 {
+        nested
+            .pop()
+            .map(|(_, p)| p)
+            .ok_or(ComposeError::NothingFits)?
+    } else {
+        // The active file stays active, or the one before it if dropped.
+        let active = nested
+            .iter()
+            .filter(|(file, _)| *file <= project.active_part)
+            .count()
+            .saturating_sub(1);
+        let mut result = project.clone();
+        result.set_all_parts(nested.iter().map(|(_, p)| p.active()).collect(), active);
+        result
+    };
     // Without a gap neighbouring parts share their edges; cut them once.
     if settings.gap_mm == 0.0 {
         result.remove_duplicate_lines = true;
@@ -1122,12 +1198,12 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
 type Placement = (usize, f64, f64, Orientation);
 
 /// The copies to place, `quantity` of every part, in the order they are
-/// placed, and for every part whether it is engraved.
+/// placed; `raster` tells for every part whether it is engraved.
 fn nesting_order(
-    project: &Project,
-    parts: &[Part],
+    parts: &[&Part],
+    raster: &[bool],
     quantity: u32,
-) -> Result<(Vec<usize>, Vec<bool>), ComposeError> {
+) -> Result<Vec<usize>, ComposeError> {
     let mut instances: Vec<usize> = (0..parts.len())
         .flat_map(|p| std::iter::repeat_n(p, quantity.max(1) as usize))
         .collect();
@@ -1138,28 +1214,19 @@ fn nesting_order(
     // overscan at both ends of every line, so they are lined up side by side
     // (few lines) before the cut parts fill the rest. Then largest first;
     // ties keep the drawing order.
-    let engraved = raster_objects(project)?;
-    let raster: Vec<bool> = parts
-        .iter()
-        .map(|p| {
-            p.objects
-                .iter()
-                .any(|o| engraved.get(*o).copied().unwrap_or(false))
-        })
-        .collect();
     instances.sort_by(|a, b| {
         let area = |p: usize| parts[p].bounds[2] * parts[p].bounds[3];
         raster[*b]
             .cmp(&raster[*a])
             .then(area(*b).total_cmp(&area(*a)))
     });
-    Ok((instances, raster))
+    Ok(instances)
 }
 
 /// Places the copies one after another into the free rectangles of the
 /// sheet. Returns the placements and how many copies did not fit.
 fn place_instances(
-    parts: &[Part],
+    parts: &[&Part],
     raster: &[bool],
     instances: Vec<usize>,
     settings: &NestSettings,
@@ -1421,8 +1488,8 @@ pub fn add_part(
         source_file: None,
         parametric: None,
         text: None,
-        clip_to_bed: false,
-    });
+        clip_to_bed: None,
+    })?;
     Ok((result, notes))
 }
 
@@ -1443,11 +1510,9 @@ pub fn add_files_as_parts(
         let appended = crate::import::read_file(path)
             .map_err(ComposeError::from)
             .and_then(|imported| {
-                // Ragt die Zeichnung über die Zeichenfläche, wächst diese mit.
-                let svg = whole_drawing
-                    .then(|| crate::svg_import::fit_to_content(&imported.svg))
-                    .flatten()
-                    .unwrap_or(imported.svg);
+                // Ragt die Zeichnung über die Zeichenfläche, wächst diese
+                // mit oder alles außerhalb wird abgeschnitten.
+                let svg = crate::svg_import::frame_drawing(imported.svg, whole_drawing);
                 let (mut next, more) = add_part(&result, &stem, &svg, imported.steps)?;
                 next.part_source_file = Some(path.display().to_string());
                 next.part_parametric = imported.parametric;
@@ -1550,10 +1615,16 @@ fn refresh_part(
             .map_err(ComposeError::in_file(&name))?
             .0;
     }
-    let svg = whole_drawing
-        .then(|| crate::svg_import::fit_to_content(&imported.svg))
-        .flatten()
-        .unwrap_or(imported.svg);
+    // Without a choice just made (`whole_drawing`), the part keeps the one
+    // made when it was imported: a part clipped to its canvas is clipped
+    // again. Any other part lost what lay beyond the page here without a
+    // question; now the canvas grows around it, so nothing the file draws
+    // is left out unseen (follow-up audit 1.0.4, N15). A drawing that only
+    // reaches over the page by its stroke width stays as it is.
+    use crate::svg_import::{clip_to_canvas, frame_drawing, has_canvas_clip};
+    let whole =
+        whole_drawing || (!has_canvas_clip(&part.svg) && clip_to_canvas(&imported.svg).is_some());
+    let svg = frame_drawing(imported.svg, whole);
     part.parametric = imported.parametric;
     if svg == part.svg {
         return Ok((false, Vec::new()));
@@ -1649,7 +1720,7 @@ pub fn add_extra_parts(
             text: None,
             ..project.active()
         };
-        project.add_part(part);
+        project.add_part(part)?;
     }
     project.select_part(main);
     Ok(())
@@ -1883,7 +1954,17 @@ fn convex_hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 fn content_points(group: &usvg::Group, points: &mut Vec<[f64; 2]>) {
     for node in group.children() {
         match node {
-            usvg::Node::Group(g) => content_points(g, points),
+            usvg::Node::Group(g) => {
+                let start = points.len();
+                content_points(g, points);
+                // Hidden by a clip path: pulled onto its edge.
+                if let Some(clip) = svg::clip_rect(g) {
+                    for p in &mut points[start..] {
+                        p[0] = p[0].clamp(clip.left() as f64, clip.right() as f64);
+                        p[1] = p[1].clamp(clip.top() as f64, clip.bottom() as f64);
+                    }
+                }
+            }
             usvg::Node::Path(path) => {
                 let t = path.abs_transform();
                 for p in path.data().points() {
@@ -1912,43 +1993,35 @@ fn content_points(group: &usvg::Group, points: &mut Vec<[f64; 2]>) {
 /// box leaves out mitred corners of turned strokes (a 300 mm frame turned
 /// by 30° came out 2 mm too small), so strokes are outlined here.
 fn ink_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
-    let mut bounds: Option<tiny_skia::Rect> = None;
-    let mut add = |rect: Option<tiny_skia::Rect>| {
-        bounds = match (bounds, rect) {
-            (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
-                a.left().min(b.left()),
-                a.top().min(b.top()),
-                a.right().max(b.right()),
-                a.bottom().max(b.bottom()),
-            ),
-            (a, b) => a.or(b),
-        };
-    };
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(g) => add(ink_bounds(g)),
-            usvg::Node::Text(text) => add(ink_bounds(text.flattened())),
-            usvg::Node::Path(path) => {
-                let transform = path.abs_transform();
-                let placed = |outline: tiny_skia::Path| {
-                    outline
-                        .transform(transform)
-                        .and_then(|p| p.compute_tight_bounds())
-                };
-                if path.fill().is_some() {
-                    add(placed(path.data().clone()));
-                }
-                if let Some(stroke) = path.stroke() {
-                    add(path
-                        .data()
-                        .stroke(&stroke.to_tiny_skia(), 1.0)
-                        .and_then(placed));
-                }
+    // Objects hidden by a clip path (the canvas, see
+    // svg_import::clip_to_canvas) do not widen the frame.
+    svg::visible_union(group, &|node| match node {
+        usvg::Node::Text(text) => ink_bounds(text.flattened()),
+        usvg::Node::Path(path) => {
+            let transform = path.abs_transform();
+            let placed = |outline: tiny_skia::Path| {
+                outline
+                    .transform(transform)
+                    .and_then(|p| p.compute_tight_bounds())
+            };
+            let fill = path.fill().and_then(|_| placed(path.data().clone()));
+            let stroke = path.stroke().and_then(|stroke| {
+                path.data()
+                    .stroke(&stroke.to_tiny_skia(), 1.0)
+                    .and_then(placed)
+            });
+            match (fill, stroke) {
+                (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
+                    a.left().min(b.left()),
+                    a.top().min(b.top()),
+                    a.right().max(b.right()),
+                    a.bottom().max(b.bottom()),
+                ),
+                (a, b) => a.or(b),
             }
-            other => add(Some(other.abs_bounding_box())),
         }
-    }
-    bounds
+        other => Some(other.abs_bounding_box()),
+    })
 }
 
 /// Bounds of the content without stroke width; empty groups do not count.
@@ -1956,23 +2029,7 @@ fn ink_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
 /// contours lie exactly on top of each other and "Doppelte Linien
 /// entfernen" cuts them once.
 fn content_bounds(group: &usvg::Group) -> Option<tiny_skia::Rect> {
-    let mut bounds: Option<tiny_skia::Rect> = None;
-    for node in group.children() {
-        let b = match node {
-            usvg::Node::Group(g) => content_bounds(g),
-            other => Some(other.abs_bounding_box()),
-        };
-        bounds = match (bounds, b) {
-            (Some(a), Some(b)) => tiny_skia::Rect::from_ltrb(
-                a.left().min(b.left()),
-                a.top().min(b.top()),
-                a.right().max(b.right()),
-                a.bottom().max(b.bottom()),
-            ),
-            (a, b) => a.or(b),
-        };
-    }
-    bounds
+    svg::visible_union(group, &|node| Some(node.abs_bounding_box()))
 }
 
 fn parts(project: &Project) -> Result<Parts, ComposeError> {
@@ -2021,6 +2078,12 @@ fn part_candidates<'a, 'input>(
 ) -> Vec<roxmltree::Node<'a, 'input>> {
     let mut candidates = Vec::new();
     for child in root.children().filter(|n| n.is_element()) {
+        // The drawing clipped to its canvas (svg_import::clip_to_canvas):
+        // its content counts as if it stood at the top level.
+        if crate::svg_import::is_canvas_clip(child) {
+            candidates.extend(part_candidates(child));
+            continue;
+        }
         let layer = child.tag_name().name() == "g"
             && child.attribute(("http://www.inkscape.org/namespaces/inkscape", "groupmode"))
                 == Some("layer");
@@ -2636,6 +2699,90 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_clipped_to_its_canvas_counts_only_what_is_shown() {
+        // Page 100×50 with two shapes; a third at x = 400 lies beyond the page.
+        let page = |extra: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/><circle cx="70" cy="25" r="10" fill="none" stroke="red"/>{extra}</svg>"#
+            )
+        };
+        let shown = page("");
+        let clipped = crate::svg_import::clip_to_canvas(&page(
+            r#"<rect x="400" y="10" width="20" height="20" fill="none" stroke="red"/>"#,
+        ))
+        .expect("reaches beyond the page");
+        // The frame for turning: the hidden object no longer widens it.
+        let frame = [0.0, 0.0, 100.0, 50.0];
+        let (a, b) = (
+            content_mm(&clipped, frame).unwrap(),
+            content_mm(&shown, frame).unwrap(),
+        );
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() < 1e-3, "{a:?} {b:?}");
+        }
+        // Nesting still sees the shapes one by one, inside the clip.
+        let project = |svg: String| Project {
+            svg,
+            width_mm: 100.0,
+            height_mm: 50.0,
+            ..Project::default()
+        };
+        // The hidden one draws nothing and is left out.
+        let nested = parts(&project(clipped)).unwrap().parts;
+        assert_eq!(nested.len(), 2);
+        assert!(nested.iter().all(|p| p.bounds[0] + p.bounds[2] < 100.0));
+        // A shape flush with the page edge is no reason to clip.
+        let flush = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><rect width="20" height="10" fill="none" stroke="red"/></svg>"#;
+        assert!(crate::svg_import::clip_to_canvas(flush).is_none());
+    }
+
+    #[test]
+    fn reload_keeps_the_choice_between_page_and_whole_drawing() {
+        let dir =
+            std::env::temp_dir().join(format!("visicutr-reload-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("teil.svg");
+        // Page 100×50 mm, one shape on it and `extra` beyond it.
+        let drawing = |extra: u32| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/><rect x="{extra}" y="10" width="20" height="20" fill="none" stroke="red"/></svg>"#
+            )
+        };
+        std::fs::write(&file, drawing(150)).unwrap();
+        let part = |svg: String| {
+            let [width_mm, height_mm] = svg::natural_size_mm(&svg).unwrap();
+            Project {
+                svg,
+                part_source_file: Some(file.display().to_string()),
+                width_mm,
+                height_mm,
+                ..Project::default()
+            }
+        };
+        let whole = part(crate::svg_import::frame_drawing(drawing(150), true));
+        let page = part(crate::svg_import::frame_drawing(drawing(150), false));
+        assert!(whole.svg != page.svg);
+        // Unchanged file: neither part changes, whatever was chosen.
+        for project in [&whole, &page] {
+            let (same, changed, _) = reload_parts(project, false);
+            assert_eq!(changed, 0);
+            assert_eq!(same.svg, project.svg);
+        }
+        // The file changed: „Alles importieren“ still shows (and lasers)
+        // the shape beyond the page, „Nur Zeichenfläche“ still hides it.
+        std::fs::write(&file, drawing(200)).unwrap();
+        let (reloaded, changed, _) = reload_parts(&whole, false);
+        assert_eq!(changed, 1);
+        assert!(!crate::svg_import::has_canvas_clip(&reloaded.svg));
+        assert!(reloaded.width_mm > 200.0, "{}", reloaded.width_mm);
+        let (reloaded, changed, _) = reload_parts(&page, false);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(changed, 1);
+        assert!(crate::svg_import::has_canvas_clip(&reloaded.svg));
+        assert!((reloaded.width_mm - 100.0).abs() < 0.01);
+    }
+
+    #[test]
     fn reload_keeps_position_scale_and_rules() {
         let dir = std::env::temp_dir().join(format!("visicutr-reload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2981,11 +3128,13 @@ mod tests {
             height_mm: 10.0,
             ..Project::default()
         };
-        project.add_part(crate::project::Part {
-            name: "anderes".into(),
-            x_mm: 100.0,
-            ..project.active()
-        });
+        project
+            .add_part(crate::project::Part {
+                name: "anderes".into(),
+                x_mm: 100.0,
+                ..project.active()
+            })
+            .unwrap();
         let file = dir.join("schild.svg");
         std::fs::write(&file, drawing(30)).unwrap();
         let (updated, notes) = update_part(&project, &file, false).unwrap().unwrap();
@@ -3210,6 +3359,77 @@ mod tests {
         let p = &nested.project;
         assert!(p.width_mm <= 990.0 + 1e-3 && p.height_mm <= 590.0 + 1e-3);
         ltt::prepare(p).unwrap();
+    }
+
+    #[test]
+    fn nesting_keeps_one_millimetre_between_parts_by_default() {
+        assert_eq!(NestSettings::default().gap_mm, 1.0);
+    }
+
+    #[test]
+    fn nesting_arranges_the_parts_of_all_loaded_files() {
+        let file = |w: u32, h: u32| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="none" stroke="red" stroke-width="0.1"/></svg>"#
+            )
+        };
+        let first = Project {
+            svg: file(60, 40),
+            part_name: "A".into(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 60.0,
+            height_mm: 40.0,
+            ..Default::default()
+        };
+        // Each further file is a part of its own; the second stays active.
+        let (two, _) = add_part(&first, "B", &file(50, 30), Vec::new()).unwrap();
+        let (mut three, _) = add_part(&two, "C", &file(30, 30), Vec::new()).unwrap();
+        three.select_part(1);
+        let area = [10.0, 10.0, 100.0, 80.0];
+        let settings = NestSettings {
+            area_mm: area,
+            gap_mm: 2.0,
+            quantity: 1,
+            rotation: NestRotation::None,
+        };
+        let nested = nest(&three, &settings).unwrap();
+        assert_eq!((nested.placed, nested.missing), (3, 0));
+        let p = &nested.project;
+        assert_eq!(p.active_part, 1);
+        let all = p.all_parts();
+        let names: Vec<&str> = all.iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"]);
+        let rects: Vec<[f32; 4]> = all
+            .iter()
+            .map(|q| [q.x_mm, q.y_mm, q.width_mm, q.height_mm])
+            .collect();
+        for (i, [x, y, w, h]) in rects.iter().enumerate() {
+            assert!(*x >= 10.0 - 0.01 && *y >= 10.0 - 0.01, "{rects:?}");
+            assert!(x + w <= 110.01 && y + h <= 90.01, "{rects:?}");
+            for [ox, oy, ow, oh] in &rects[i + 1..] {
+                let apart = x + w <= ox + 0.01
+                    || ox + ow <= x + 0.01
+                    || y + h <= oy + 0.01
+                    || oy + oh <= y + 0.01;
+                assert!(apart, "{rects:?}");
+            }
+            ltt::prepare(&p.part_view(&all[i])).unwrap();
+        }
+        // Every file nested with two copies keeps its copies in its part.
+        let twice = nest(
+            &three,
+            &NestSettings {
+                area_mm: [0.0, 0.0, 300.0, 100.0],
+                quantity: 2,
+                ..settings
+            },
+        )
+        .unwrap();
+        assert_eq!((twice.placed, twice.missing), (6, 0));
+        for part in twice.project.all_parts() {
+            assert_eq!(selection::objects(&part.svg).unwrap().len(), 2);
+        }
     }
 
     #[test]

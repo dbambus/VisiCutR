@@ -15,10 +15,14 @@
 //! `--user` with a password (`--password` or `VISICUTR_CAMERA_PASSWORD`)
 //! requires HTTP Basic authentication, which VisiCutR sends when the
 //! device has camera user and password.
+//!
+//! Without a login the server answers only requests whose `Host` is an IP
+//! address, `localhost` or a name given with `--allow-host`: otherwise a
+//! web page could read the camera through DNS rebinding.
 use base64::Engine as _;
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -52,18 +56,23 @@ struct Options {
     command: Vec<String>,
     /// Expected `Authorization` header (HTTP Basic), if any.
     authorization: Option<String>,
+    /// Host names accepted without a login besides IP addresses and
+    /// `localhost` (`--allow-host`).
+    hosts: Vec<String>,
 }
 
 fn usage() -> &'static str {
     tr(
         "Aufruf: visicutr-cameraserver [--bind ADRESSE] [--port 8088] \
         [--rotate 0|90|180|270] [--output DATEI] [--user NAME --password-file DATEI] \
-        -- AUFNAHMEBEFEHL [ARGUMENTE …]\n\
+        [--allow-host NAME …] -- AUFNAHMEBEFEHL [ARGUMENTE …]\n\
         Ohne --output muss der Befehl das Bild (JPEG oder PNG) auf stdout schreiben. \
         Mit --user verlangt der Server eine Anmeldung und ist im ganzen Netz erreichbar, \
         ohne nur auf diesem Rechner (--bind 0.0.0.0 öffnet ihn ohne Anmeldung fürs Netz). \
         Das Kennwort steht in einer Datei (--password-file) oder in \
-        VISICUTR_CAMERA_PASSWORD; --password zeigt es in der Prozessliste.",
+        VISICUTR_CAMERA_PASSWORD; --password zeigt es in der Prozessliste. \
+        Ohne Anmeldung beantwortet der Server nur Anfragen an eine IP-Adresse, an localhost \
+        oder an einen mit --allow-host genannten Rechnernamen.",
     )
 }
 
@@ -78,6 +87,7 @@ fn parse(
         output: None,
         command: Vec::new(),
         authorization: None,
+        hosts: Vec::new(),
     };
     let (mut user, mut password) = (None, password_variable);
     let mut args = args.peekable();
@@ -96,6 +106,7 @@ fn parse(
                 }
             }
             "--output" => options.output = Some(value()?),
+            "--allow-host" => options.hosts.push(value()?),
             "--user" => user = Some(value()?),
             "--password" => {
                 eprintln!(
@@ -197,11 +208,16 @@ fn capture(options: &Options, timing: Timing) -> Result<Vec<u8>, String> {
         .spawn()
         .map_err(|e| format!("{}: {e}", options.command[0]))?;
     let stop = |child: &mut std::process::Child| {
+        // The group has the command's process id. Directly, not with the
+        // `kill` program: how that reads a negative id differs between
+        // systems, and a wrong reading would stop other processes.
         #[cfg(unix)]
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{}", child.id())])
-            .stderr(Stdio::null())
-            .status();
+        if let Ok(group) = libc::pid_t::try_from(child.id())
+            && group > 1
+        {
+            // SAFETY: only sends a signal to the command's own group.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
         let _ = child.kill();
         let _ = child.wait();
     };
@@ -310,11 +326,45 @@ fn image_response(bytes: Vec<u8>, rotate: u16) -> Result<(Vec<u8>, &'static str)
     Ok((jpeg, "image/jpeg"))
 }
 
+/// Whether a request for `host` (the `Host` header, port included) may be
+/// answered without a login: IP addresses, `localhost` and the names in
+/// `allowed`. A web page that rebinds its own name to this computer sends
+/// that name, so it is refused.
+fn host_allowed(host: &str, allowed: &[String]) -> bool {
+    let host = host.trim();
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest.split_once(']').is_some_and(|(address, port)| {
+            address.parse::<Ipv6Addr>().is_ok() && valid_port(port)
+        });
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if valid_port(&format!(":{port}")) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name.parse::<Ipv4Addr>().is_ok()
+        || name.eq_ignore_ascii_case("localhost")
+        || allowed.iter().any(|allowed| {
+            let allowed = allowed.strip_suffix('.').unwrap_or(allowed);
+            !allowed.is_empty() && name.eq_ignore_ascii_case(allowed)
+        })
+}
+
+/// An empty port or `:` followed by digits.
+fn valid_port(port: &str) -> bool {
+    port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn handle(
     stream: TcpStream,
     take_photo: impl FnOnce() -> Result<Vec<u8>, String>,
     rotate: u16,
     authorization: Option<&str>,
+    hosts: &[String],
     timing: Timing,
 ) -> std::io::Result<()> {
     // Consume the request head; the path does not matter.
@@ -325,15 +375,25 @@ fn handle(
     .take(MAX_REQUEST_HEAD);
     let mut line = String::new();
     let mut authorized = authorization.is_none();
+    // With a login a foreign page cannot read the picture; without one only
+    // requests for this computer's address are answered.
+    let mut host_ok = true;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
         }
-        if let (Some(expected), Some((name, value))) = (authorization, line.split_once(':'))
-            && name.trim().eq_ignore_ascii_case("authorization")
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if let Some(expected) = authorization
+            && name.eq_ignore_ascii_case("authorization")
         {
             authorized = value.trim() == expected;
+        }
+        if authorization.is_none() && name.eq_ignore_ascii_case("host") {
+            host_ok = host_ok && host_allowed(value, hosts);
         }
     }
     if reader.limit() == 0 {
@@ -343,6 +403,13 @@ fn handle(
         stream: &stream,
         until: Instant::now() + timing.response,
     };
+    if !host_ok {
+        write!(
+            out,
+            "HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        return out.flush();
+    }
     if !authorized {
         // At most one guess per second (requests are served one at a time).
         std::thread::sleep(timing.refused);
@@ -412,7 +479,14 @@ fn main() {
             Ok(stream) => {
                 let authorization = options.authorization.as_deref();
                 let photo = || capture(&options, TIMING);
-                if let Err(error) = handle(stream, photo, options.rotate, authorization, TIMING) {
+                if let Err(error) = handle(
+                    stream,
+                    photo,
+                    options.rotate,
+                    authorization,
+                    &options.hosts,
+                    TIMING,
+                ) {
                     eprintln!("{}", tr!("Anfrage fehlgeschlagen: {error}", error = error));
                 }
             }
@@ -457,7 +531,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle(stream, take_photo, 0, authorization, FAST)
+            handle(stream, take_photo, 0, authorization, &[], FAST)
         });
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let _ = client.write_all(head);
@@ -474,11 +548,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle(stream, take_photo, rotate, None, TIMING).unwrap();
+            handle(stream, take_photo, rotate, None, &[], TIMING).unwrap();
         });
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client
-            .write_all(b"GET /visicam.jpg HTTP/1.1\r\nHost: x\r\n\r\n")
+            .write_all(b"GET /visicam.jpg HTTP/1.1\r\nHost: 127.0.0.1:8088\r\n\r\n")
             .unwrap();
         let mut response = Vec::new();
         client.read_to_end(&mut response).unwrap();
@@ -576,6 +650,47 @@ mod tests {
             b"GET / HTTP/1.1\r\nauthorization:  Basic bGFzZXI6Z2VoZWlt\r\n\r\n",
         );
         assert!(response.starts_with(b"HTTP/1.0 200"));
+        // With a login any host name is fine: a foreign page lacks the login.
+        let (response, _) = exchange(
+            || Ok(png(2, 2)),
+            expected,
+            b"GET / HTTP/1.1\r\nHost: kamera.example\r\n\
+              Authorization: Basic bGFzZXI6Z2VoZWlt\r\n\r\n",
+        );
+        assert!(response.starts_with(b"HTTP/1.0 200"));
+    }
+
+    #[test]
+    fn without_a_login_only_requests_for_this_computer_get_a_photo() {
+        // DNS rebinding: a web page reaches the server under its own name.
+        let (response, _) = exchange(
+            || panic!("no photo for a foreign host"),
+            None,
+            b"GET /visicam.jpg HTTP/1.1\r\nHost: evil.attacker.example:8088\r\n\r\n",
+        );
+        assert!(response.starts_with(b"HTTP/1.0 403"), "{response:?}");
+        for host in [
+            "127.0.0.1:8088",
+            "192.168.1.20",
+            "[::1]:8088",
+            "LocalHost:8088",
+        ] {
+            let head = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            let (response, _) = exchange(|| Ok(png(1, 1)), None, head.as_bytes());
+            assert!(response.starts_with(b"HTTP/1.0 200"), "{host}");
+        }
+        // Without a Host header (HTTP/1.0 tools) the request is no browser's.
+        let (response, _) = exchange(|| Ok(png(1, 1)), None, b"GET / HTTP/1.0\r\n\r\n");
+        assert!(response.starts_with(b"HTTP/1.0 200"));
+        let allowed = ["laser-pc.local".to_string()];
+        assert!(host_allowed("Laser-PC.local.:8088", &allowed));
+        assert!(!host_allowed("laser-pc.local.evil.example", &allowed));
+        assert!(!host_allowed("127.0.0.1.evil.example", &allowed));
+        assert!(!host_allowed("localhost:80:80", &[]));
+        assert!(!host_allowed("[::1]x", &[]));
+        assert!(!host_allowed("", &[]));
+        let options = parse(args(&["--allow-host", "laser-pc.local", "--", "x"]), None).unwrap();
+        assert_eq!(options.hosts, allowed);
     }
 
     #[test]
@@ -594,7 +709,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let started = Instant::now();
-            let result = handle(stream, || Ok(png(1, 1)), 0, None, FAST);
+            let result = handle(stream, || Ok(png(1, 1)), 0, None, &[], FAST);
             (result, started.elapsed())
         });
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();

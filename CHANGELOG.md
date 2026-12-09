@@ -3,6 +3,67 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
+## Unveröffentlicht
+
+Korrekturen aus dem Audit von 1.0.4.
+
+- **Nur Zeichenfläche heißt nur Zeichenfläche:** Ragt eine Zeichnung über
+  ihre Seite hinaus und wird „Nur Zeichenfläche“ gewählt, wird alles
+  außerhalb der Seite jetzt abgeschnitten. Bisher zeigte die Arbeitsfläche
+  nur die Seite, geschnitten und graviert wurde aber auch, was daneben lag.
+  Ein Objekt bündig am Seitenrand bleibt mit seiner ganzen Linie erhalten.
+  Dasselbe gilt beim Hinzufügen und beim Neu laden von Teilen. Drehen,
+  Anordnen und Verschachteln rechnen nur noch mit dem sichtbaren Teil.
+- **Windows:** VisiCutR hat wieder 16 MB Stack für den Hauptthread. Eine
+  präparierte SVG mit einer langen `<use>`-Kette beendete das Programm beim
+  Öffnen.
+- **Grenze für vervielfachte Inhalte:** Eine SVG, deren `<use>`-Verweise
+  mehr als 64 MB Inhalt ergeben, wird mit einer Meldung abgelehnt. Bisher
+  konnte eine kleine Datei das Programm minutenlang blockieren und
+  Gigabytes an Speicher belegen.
+- **Bilder beim Import:** Verweist eine SVG viele Male auf dieselbe große
+  Bilddatei, wird sie nur einmal gelesen. Was nicht mehr in die 20 MB passt,
+  wird gar nicht erst gelesen. Mehr als 1000 Bildverweise werden nicht
+  nachgeschlagen.
+- **Höchstens 1000 Teile je Projekt:** Projektdateien mit mehr Teilen
+  werden abgelehnt. Gleiche Teile teilen sich in der Vorschau ein Bild,
+  auch direkt nach dem Öffnen.
+- **Kameraserver:** Ohne Anmeldung beantwortet er nur noch Anfragen an eine
+  IP-Adresse, an `localhost` oder an einen mit `--allow-host NAME`
+  genannten Rechnernamen. Eine Website konnte sonst per DNS-Rebinding das
+  Kamerabild lesen. Wer den Server ohne Anmeldung im Netz betreibt und in
+  VisiCutR einen Rechnernamen als Kamera-URL eingetragen hat, ergänzt
+  `--allow-host` mit diesem Namen.
+
+Korrekturen aus der Nachprüfung zum Audit von 1.0.4.
+
+- **Abschneiden am Bettrand wird neu gefragt, wenn sich das Teil ändert:**
+  Die Zustimmung gilt für die Zeichnung und den Überstand, für die sie
+  gegeben wurde. Nach Anordnen, Drehen, Neu laden, anderem Text oder wenn
+  das Teil weiter über das Bett ragt als zuvor, fragt VisiCutR wieder nach.
+  Bisher fielen dann Kopien oder Seiten des Teils ohne Rückfrage aus dem
+  Auftrag.
+- **Neu laden behält die Wahl beim Import:** Ein Teil, das mit „Alles
+  importieren“ geholt wurde, wird beim Neu laden nicht mehr still auf die
+  Seite beschnitten. Nur Teile, die mit „Nur Zeichenfläche“ beschnitten
+  wurden, werden wieder beschnitten.
+- **Grenze für vervielfachte Inhalte, Lücken geschlossen:** Eingebettete
+  SVG-Bilder zählen jetzt in jeder Schreibweise der `data:`-URI mit.
+  Marker zählen je Stützpunkt des Pfades, an dem sie stehen.
+- **Vorschau vieler Teile:** Alle Vorschaubilder eines Projekts teilen sich
+  ein Budget von 256 MB. Ab 26 verschiedenen Teilen werden sie kleiner
+  gezeichnet. Eine Projektdatei mit 1000 verschiedenen Teilen verlangte
+  beim Öffnen 10 GB.
+- **Nur Zeichenfläche:** Der Beschnitt sitzt auch bei Zeichnungen mit
+  `preserveAspectRatio` ungleich `xMidYMid meet` richtig; dasselbe gilt für
+  „Alles importieren“.
+- **Einfügen aus der Zwischenablage:** Die Quelldatei für „Neu laden“ und
+  der Bildordner eines parametrischen Teils werden nur übernommen, wenn
+  ein Teil des Projekts sie schon benutzt.
+- **Abhängigkeiten:** `clipboard-win` 5.5.0, `async-executor` 1.14.1,
+  `pin-project-lite` 0.2.19 (die bisherigen Versionen waren zurückgezogen)
+  und `tokio` 1.54.1.
+
 ## 1.0.4 – 01.12.2026
 
 Motive größer als der Bauraum, Kamera v3 und Korrekturen aus dem

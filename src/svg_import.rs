@@ -11,12 +11,15 @@ use crate::{i18n::tr, tr};
 use base64::Engine;
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// Largest single image file that is embedded.
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 /// Largest SVG after embedding; matches the limit of [`crate::svg::render`].
 pub const MAX_SVG_BYTES: usize = 20 * 1024 * 1024;
+/// Most image file references of one document that are looked up.
+const MAX_IMAGE_REFERENCES: usize = 1000;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -115,53 +118,13 @@ pub fn read_svg_file(path: &Path) -> Result<Imported, SvgImportError> {
 /// same SVG with the canvas grown to the whole drawing; `None` when
 /// everything lies inside. Scale and position of the drawing are unchanged.
 pub fn fit_to_content(source: &str) -> Option<String> {
-    use resvg::usvg;
-    crate::svg::check_nesting(source).ok()?;
-    let tree = usvg::Tree::from_str(source, &crate::svg::options()).ok()?;
-    let bbox = tree.root().abs_stroke_bounding_box();
-    let canvas = tree.size();
-    let tolerance = 0.5;
-    if !(bbox.width() > 0.0 || bbox.height() > 0.0)
-        || (bbox.left() >= -tolerance
-            && bbox.top() >= -tolerance
-            && bbox.right() <= canvas.width() + tolerance
-            && bbox.bottom() <= canvas.height() + tolerance)
-    {
-        return None;
-    }
-    let doc = roxmltree::Document::parse_with_options(
-        source,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .ok()?;
+    let (bbox, canvas) = overflow(source)?;
+    let doc = parse_root(source)?;
     let root = doc.root_element();
-    let view_box: Option<Vec<f32>> = root.attribute("viewBox").map(|v| {
-        v.split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|t| !t.is_empty())
-            .filter_map(|t| t.parse().ok())
-            .collect()
-    });
-    // Canvas pixels → user units of the document (default `xMidYMid meet`).
-    let (scale, origin, offset) = match view_box.as_deref() {
-        Some(&[x, y, w, h]) if w > 0.0 && h > 0.0 => {
-            let scale = (canvas.width() / w).min(canvas.height() / h);
-            (
-                scale,
-                [x, y],
-                [
-                    (canvas.width() - w * scale) / 2.0,
-                    (canvas.height() - h * scale) / 2.0,
-                ],
-            )
-        }
-        _ => (1.0, [0.0, 0.0], [0.0, 0.0]),
-    };
-    let x = origin[0] + (bbox.left() - offset[0]) / scale;
-    let y = origin[1] + (bbox.top() - offset[1]) / scale;
-    let (w, h) = (bbox.width() / scale, bbox.height() / scale);
+    let (scale, origin, offset) = user_units(root, canvas);
+    let x = origin[0] + (bbox.left() - offset[0]) / scale[0];
+    let y = origin[1] + (bbox.top() - offset[1]) / scale[1];
+    let (w, h) = (bbox.width() / scale[0], bbox.height() / scale[1]);
     // Cut the old size attributes out of the start tag, back to front.
     let range = root.range();
     let mut tag_end = range.start;
@@ -194,8 +157,8 @@ pub fn fit_to_content(source: &str) -> Option<String> {
         name_end,
         &format!(
             " width=\"{}\" height=\"{}\" viewBox=\"{x} {y} {w} {h}\"",
-            w * scale,
-            h * scale
+            w * scale[0],
+            h * scale[1]
         ),
     );
     Some(format!(
@@ -204,6 +167,196 @@ pub fn fit_to_content(source: &str) -> Option<String> {
         tag,
         &source[tag_end..]
     ))
+}
+
+/// If the drawing reaches beyond the canvas, the same SVG with everything
+/// clipped to the canvas („Nur Zeichenfläche“); `None` when everything lies
+/// inside. The workspace only ever shows the canvas, so without this the
+/// laser would also cut and engrave objects no one sees. The objects and
+/// their numbers stay; a `clipPath` around them is honoured by cutting
+/// (`geometry`), engraving (resvg) and the content bounds.
+///
+/// The clip reaches beyond the canvas by half the widest stroke: an object
+/// flush with the edge keeps its outline whole (a cut line exactly on the
+/// clip edge could otherwise lose that side), and only drawings that really
+/// reach further out are clipped at all.
+pub fn clip_to_canvas(source: &str) -> Option<String> {
+    use resvg::usvg;
+    crate::svg::check_nesting(source).ok()?;
+    let tree = usvg::Tree::from_str(source, &crate::svg::options()).ok()?;
+    let canvas = tree.size();
+    let margin = widest_half_stroke(tree.root()) + 0.5;
+    let bbox = crate::svg::visible_stroke_bounds(tree.root())?;
+    let outside = (bbox.width() > 0.0 || bbox.height() > 0.0)
+        && (bbox.left() < -margin
+            || bbox.top() < -margin
+            || bbox.right() > canvas.width() + margin
+            || bbox.bottom() > canvas.height() + margin);
+    if !outside {
+        return None;
+    }
+    let doc = parse_root(source)?;
+    let root = doc.root_element();
+    // Inserted elements are unprefixed; elsewhere they would not be SVG.
+    if root.tag_name().namespace() != Some(SVG_NS)
+        || root.lookup_namespace_uri(None) != Some(SVG_NS)
+    {
+        return None;
+    }
+    let (scale, origin, offset) = user_units(root, canvas);
+    let range = root.range();
+    let content_start = crate::svg_edit::start_tag_end(source, range.start)?;
+    if source[..content_start].ends_with("/>") {
+        return None;
+    }
+    let content_end = range.start + source[range.start..range.end].rfind("</")?;
+    let mut id = CANVAS_CLIP.to_owned();
+    while source.contains(&id) {
+        id.push('-');
+    }
+    let clip = format!(
+        r#"<clipPath id="{id}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath><g clip-path="url(#{id})">"#,
+        origin[0] - (offset[0] + margin) / scale[0],
+        origin[1] - (offset[1] + margin) / scale[1],
+        (canvas.width() + 2.0 * margin) / scale[0],
+        (canvas.height() + 2.0 * margin) / scale[1]
+    );
+    Some(format!(
+        "{}{clip}{}</g>{}",
+        &source[..content_start],
+        &source[content_start..content_end],
+        &source[content_end..]
+    ))
+}
+
+/// The drawing for a part: with `whole` the canvas grown around everything
+/// ([`fit_to_content`]), otherwise everything beyond the canvas clipped
+/// ([`clip_to_canvas`]). Unchanged when everything lies inside.
+pub fn frame_drawing(svg: String, whole: bool) -> String {
+    let framed = if whole {
+        fit_to_content(&svg)
+    } else {
+        clip_to_canvas(&svg)
+    };
+    framed.unwrap_or(svg)
+}
+
+/// Half the widest stroke in canvas pixels.
+fn widest_half_stroke(group: &resvg::usvg::Group) -> f32 {
+    use resvg::usvg::Node;
+    group.children().iter().fold(0.0, |widest, node| {
+        let half = match node {
+            Node::Group(g) => widest_half_stroke(g),
+            Node::Text(text) => widest_half_stroke(text.flattened()),
+            Node::Path(path) => path.stroke().map_or(0.0, |stroke| {
+                let t = path.abs_transform();
+                let scale = (t.sx * t.sy - t.kx * t.ky).abs().sqrt();
+                stroke.width().get() * scale / 2.0
+            }),
+            Node::Image(_) => 0.0,
+        };
+        widest.max(half)
+    })
+}
+
+/// Id (prefix) of the clip path [`clip_to_canvas`] adds.
+const CANVAS_CLIP: &str = "visicutr-zeichenflaeche";
+
+/// Whether the drawing was clipped to its canvas by [`clip_to_canvas`].
+pub fn has_canvas_clip(svg: &str) -> bool {
+    svg.contains(&format!("clip-path=\"url(#{CANVAS_CLIP}"))
+}
+
+/// The group [`clip_to_canvas`] puts around the drawing.
+pub(crate) fn is_canvas_clip(node: roxmltree::Node<'_, '_>) -> bool {
+    node.tag_name().name() == "g"
+        && node
+            .attribute("clip-path")
+            .is_some_and(|c| c.starts_with(&format!("url(#{CANVAS_CLIP}")))
+}
+
+/// Stroke bounds of the drawing and the canvas size in pixels, when the
+/// drawing reaches beyond the canvas by more than half a pixel.
+fn overflow(source: &str) -> Option<(resvg::usvg::Rect, resvg::usvg::Size)> {
+    use resvg::usvg;
+    crate::svg::check_nesting(source).ok()?;
+    let tree = usvg::Tree::from_str(source, &crate::svg::options()).ok()?;
+    // Objects hidden by a clip path (a drawing already clipped to its
+    // canvas) do not count.
+    let bbox = crate::svg::visible_stroke_bounds(tree.root())?;
+    let canvas = tree.size();
+    let tolerance = 0.5;
+    let outside = (bbox.width() > 0.0 || bbox.height() > 0.0)
+        && (bbox.left() < -tolerance
+            || bbox.top() < -tolerance
+            || bbox.right() > canvas.width() + tolerance
+            || bbox.bottom() > canvas.height() + tolerance);
+    outside.then_some((bbox, canvas))
+}
+
+fn parse_root(source: &str) -> Option<roxmltree::Document<'_>> {
+    roxmltree::Document::parse_with_options(
+        source,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+/// Canvas pixels → user units of the document: scale in x and y, viewBox
+/// origin and the offset of the viewBox on the canvas, following the root's
+/// `preserveAspectRatio` (default `xMidYMid meet`).
+fn user_units(
+    root: roxmltree::Node<'_, '_>,
+    canvas: resvg::usvg::Size,
+) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let view_box: Option<Vec<f32>> = root.attribute("viewBox").map(|v| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .filter_map(|t| t.parse().ok())
+            .collect()
+    });
+    let Some(&[x, y, w, h]) = view_box.as_deref() else {
+        return ([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
+    };
+    if !(w > 0.0 && h > 0.0) {
+        return ([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
+    }
+    let (fit_x, fit_y) = (canvas.width() / w, canvas.height() / h);
+    let mut words = root
+        .attribute("preserveAspectRatio")
+        .unwrap_or("")
+        .split_whitespace()
+        .filter(|word| *word != "defer");
+    let align = words.next().unwrap_or("xMidYMid");
+    if align == "none" {
+        return ([fit_x, fit_y], [x, y], [0.0, 0.0]);
+    }
+    let scale = if words.next() == Some("slice") {
+        fit_x.max(fit_y)
+    } else {
+        fit_x.min(fit_y)
+    };
+    // Share of the free room before the viewBox: Min 0, Mid ½, Max 1.
+    let share = |axis: &str| {
+        if align.contains(&format!("{axis}Min")) {
+            0.0
+        } else if align.contains(&format!("{axis}Max")) {
+            1.0
+        } else {
+            0.5
+        }
+    };
+    (
+        [scale, scale],
+        [x, y],
+        [
+            (canvas.width() - w * scale) * share("x"),
+            (canvas.height() - h * scale) * share("Y"),
+        ],
+    )
 }
 
 /// Replaces `href`/`xlink:href` of `<image>` elements that point to local files
@@ -245,7 +398,8 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
             && node.tag_name().name() == "image"
             && node.tag_name().namespace() == Some(SVG_NS)
     });
-    for node in images {
+    let mut files = 0;
+    'images: for node in images {
         let absref = node.attribute((SODIPODI_NS, "absref"));
         for attribute in node.attributes() {
             if attribute.name() != "href" || !matches!(attribute.namespace(), None | Some(XLINK_NS))
@@ -254,17 +408,59 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
             }
             let href = attribute.value().trim();
             let shown = shorten(href);
-            let path = match find_image(href, &shown, absref, base_dir) {
+            let found = find_image(href, &shown, absref, base_dir);
+            // Each file reference costs file system calls and may add a
+            // warning: a small document must not cause millions of them.
+            if !matches!(found, Err(None)) {
+                files += 1;
+                if files > MAX_IMAGE_REFERENCES {
+                    warnings.push(tr!(
+                        "Mehr als {count} Bildverweise: Die übrigen Bilder wurden nicht eingebettet",
+                        count = MAX_IMAGE_REFERENCES
+                    ));
+                    break 'images;
+                }
+            }
+            let path = match found {
                 Ok(path) => path,
                 Err(warning) => {
                     warnings.extend(warning);
                     continue;
                 }
             };
-            let embedded = cache
-                .entry(path.clone())
-                .or_insert_with(|| data_uri(&path).map_err(|e| e.to_string()))
-                .clone();
+            let Some(range) = value_range(source, attribute.range()) else {
+                continue;
+            };
+            // Many spellings of one file (`a/../a.png`, case) are one entry,
+            // and a file that cannot fit is not even read.
+            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let too_large = || {
+                tr!(
+                    "Bild „{name}“ nicht eingebettet: Die SVG würde größer als 20 MB",
+                    name = shown
+                )
+            };
+            let room = MAX_SVG_BYTES.saturating_sub(length - range.len());
+            let embedded = match cache.get(&canonical) {
+                // Checked before the copy: a thousand references to one
+                // large image would copy it a thousand times for nothing.
+                Some(Ok(uri)) if uri.len() > room => {
+                    warnings.push(too_large());
+                    continue;
+                }
+                Some(embedded) => embedded.clone(),
+                None => {
+                    if std::fs::metadata(&canonical)
+                        .is_ok_and(|m| data_uri_len(m.len()) > room as u64)
+                    {
+                        warnings.push(too_large());
+                        continue;
+                    }
+                    let embedded = data_uri(&canonical).map_err(|e| e.to_string());
+                    cache.insert(canonical.clone(), embedded.clone());
+                    embedded
+                }
+            };
             let uri = match embedded {
                 Ok(uri) => uri,
                 Err(reason) => {
@@ -276,20 +472,12 @@ pub fn embed_external_images(source: &str, base_dir: &Path) -> Imported {
                     continue;
                 }
             };
-            let Some(range) = value_range(source, attribute.range()) else {
-                continue;
-            };
-            let grown = length - range.len() + uri.len();
-            if grown > MAX_SVG_BYTES {
-                warnings.push(tr!(
-                    "Bild „{name}“ nicht eingebettet: Die SVG würde größer als 20 MB",
-                    name = shown
-                ));
+            if uri.len() > room {
+                warnings.push(too_large());
                 continue;
             }
-            length = grown;
+            length = length - range.len() + uri.len();
             edits.push((range, uri));
-            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             let inside = folder.as_ref().is_some_and(|f| canonical.starts_with(f));
             if !inside && reported.insert(canonical.clone()) {
                 warnings.push(tr!(
@@ -531,12 +719,24 @@ fn percent_decode(text: &str) -> Option<PathBuf> {
     }
 }
 
+/// The largest length of the `data:` URI for a file of `size` bytes.
+fn data_uri_len(size: u64) -> u64 {
+    "data:image/svg+xml;base64,".len() as u64 + size.div_ceil(3) * 4
+}
+
 fn data_uri(path: &Path) -> Result<String, SvgImportError> {
     let size = std::fs::metadata(path)?.len();
     if size > MAX_IMAGE_BYTES {
         return Err(SvgImportError::ImageTooLarge);
     }
-    let data = std::fs::read(path)?;
+    // The file may have grown since: read no more than allowed.
+    let mut data = Vec::with_capacity(size as usize);
+    std::fs::File::open(path)?
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(SvgImportError::ImageTooLarge);
+    }
     let svgz = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svgz"));
@@ -608,6 +808,81 @@ mod tests {
         assert!(fit_to_content(&fitted).is_none());
         let inside = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
         assert!(fit_to_content(inside).is_none());
+    }
+
+    #[test]
+    fn clip_to_canvas_hides_what_lies_beyond_the_canvas() {
+        // Page 100×50 mm; one rectangle inside, one at x = 150 outside.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/><rect id="draussen" x="150" y="10" width="20" height="20" fill="none" stroke="red"/></svg>"#;
+        let clipped = clip_to_canvas(svg).expect("drawing leaves the canvas");
+        // Same objects, same numbers: the clip is no object of its own.
+        assert_eq!(
+            crate::selection::objects(&clipped).unwrap().len(),
+            crate::selection::objects(svg).unwrap().len()
+        );
+        // Nothing beyond the canvas any more, so asking again changes nothing.
+        assert!(clip_to_canvas(&clipped).is_none(), "{clipped}");
+        assert!(fit_to_content(&clipped).is_none(), "{clipped}");
+        let tree = resvg::usvg::Tree::from_str(&clipped, &crate::svg::options()).unwrap();
+        let visible = crate::svg::visible_stroke_bounds(tree.root()).unwrap();
+        let canvas = tree.size();
+        assert!(visible.right() <= canvas.width() + 0.01, "{visible:?}");
+        let inside = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
+        assert!(clip_to_canvas(inside).is_none());
+        assert!(has_canvas_clip(&clipped) && !has_canvas_clip(svg));
+    }
+
+    #[test]
+    fn clipping_and_fitting_follow_preserve_aspect_ratio() {
+        // Page 200×100 px showing a 100×100 viewBox; the square at x = 150
+        // (user units) lies beyond the page in every case, the one at the
+        // origin on it. Follow-up audit 1.0.4, N16.
+        for ratio in [
+            "none",
+            "xMinYMin meet",
+            "xMaxYMax meet",
+            "xMidYMid slice",
+            "xMinYMax slice",
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100" preserveAspectRatio="{ratio}"><rect x="40" y="40" width="20" height="20" fill="none" stroke="red"/><rect x="450" y="40" width="20" height="20" fill="none" stroke="red"/></svg>"#
+            );
+            let page = |source: &str| {
+                let tree = resvg::usvg::Tree::from_str(source, &crate::svg::options()).unwrap();
+                let bounds = crate::svg::visible_stroke_bounds(tree.root()).unwrap();
+                (bounds, tree.size())
+            };
+            // Where the inner square is drawn on the page.
+            let only = svg.replace(r#"<rect x="450""#, r#"<rect display="none" x="450""#);
+            let (shown, _) = page(&only);
+            let clipped = clip_to_canvas(&svg).unwrap_or_else(|| panic!("{ratio}"));
+            let (visible, canvas) = page(&clipped);
+            assert!(
+                visible.right() <= canvas.width() + 1.5,
+                "{ratio}: {visible:?}"
+            );
+            // With `slice` the inner square itself reaches past the page
+            // and ends at the clip (half the stroke plus half a pixel).
+            for (a, b) in [
+                (visible.left(), shown.left().max(-1.5)),
+                (visible.top(), shown.top().max(-1.5)),
+                (visible.bottom(), shown.bottom().min(canvas.height() + 1.5)),
+            ] {
+                assert!((a - b).abs() < 0.01, "{ratio}: {visible:?} {shown:?}");
+            }
+            // Fitting keeps the scale: the inner square stays as large.
+            let fitted = fit_to_content(&svg).unwrap_or_else(|| panic!("{ratio}"));
+            assert!(fit_to_content(&fitted).is_none(), "{ratio}");
+            let hidden = fitted.replace(r#"<rect x="450""#, r#"<rect display="none" x="450""#);
+            let tree = resvg::usvg::Tree::from_str(&hidden, &crate::svg::options()).unwrap();
+            let inner = tree.root().abs_bounding_box();
+            let before = {
+                let tree = resvg::usvg::Tree::from_str(&only, &crate::svg::options()).unwrap();
+                tree.root().abs_bounding_box()
+            };
+            assert!((inner.width() - before.width()).abs() < 0.01, "{ratio}");
+            assert!((inner.height() - before.height()).abs() < 0.01, "{ratio}");
+        }
     }
 
     use super::*;
@@ -880,6 +1155,39 @@ mod tests {
         let result = embed_external_images(&source, &dir.0);
         assert_eq!(result.svg, source);
         assert!(result.warnings[0].contains("10 MB"));
+    }
+
+    #[test]
+    fn many_spellings_of_one_large_image_stay_within_the_limit() {
+        let dir = TempDir::new("spellings");
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        // 6 MB: two copies fit into 20 MB, a third does not.
+        let mut big = red_png();
+        big.resize(6 * 1024 * 1024, 0);
+        std::fs::write(dir.0.join("big.png"), &big).unwrap();
+        let images: String = (0..200)
+            .map(|i| {
+                let href = match i % 3 {
+                    0 => "big.png".to_string(),
+                    1 => format!("sub/{}../big.png", "../sub/".repeat(i % 7)),
+                    _ => "./big.png".to_string(),
+                };
+                format!(r#"<image width="1" height="1" href="{href}"/>"#)
+            })
+            .collect();
+        let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{images}</svg>"#);
+        let result = embed_external_images(&source, &dir.0);
+        assert!(result.svg.len() <= MAX_SVG_BYTES);
+        assert_eq!(result.svg.matches("data:image/png").count(), 2);
+        let too_large = result.warnings.iter().filter(|w| w.contains("20 MB"));
+        assert_eq!(too_large.count(), 198);
+
+        // A small document cannot make the import look up files endlessly.
+        let images = r#"<image width="1" height="1" href="missing.png"/>"#.repeat(5000);
+        let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{images}</svg>"#);
+        let result = embed_external_images(&source, &dir.0);
+        assert_eq!(result.warnings.len(), MAX_IMAGE_REFERENCES + 1);
+        assert!(result.warnings.last().unwrap().contains("1000"));
     }
 
     #[test]

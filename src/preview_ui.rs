@@ -423,7 +423,7 @@ pub fn fingerprint(project: &Project) -> u64 {
     let _ = serde_json::to_writer(&mut writer, project);
     // Not saved with the project, but changes the job.
     for part in project.all_parts() {
-        std::hash::Hasher::write_u8(&mut writer.0, u8::from(part.clip_to_bed));
+        std::hash::Hasher::write_u8(&mut writer.0, u8::from(project.part_clips(&part)));
     }
     writer.0.finish()
 }

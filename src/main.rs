@@ -6,6 +6,7 @@ mod form;
 mod jobs_ui;
 mod object_bar;
 mod open_files;
+mod page_choice_ui;
 mod parameters_ui;
 mod preview_ui;
 mod remnant_ui;
@@ -920,6 +921,10 @@ struct Background {
     /// Lasercutter, Material und Senden aus der Befehlszeile; warten, bis
     /// die Dateien geöffnet sind.
     launch_options: Option<instance::Options>,
+    /// Rückfrage, welche Seite mehrseitiger PDF-Dateien importiert wird.
+    page_choice: Option<page_choice_ui::PageChoice<Deferred>>,
+    /// Die Seiten sind gewählt: `read_first` fragt nicht noch einmal.
+    pages_chosen: bool,
 }
 
 /// Statuszeile und Hinweisdialog.
@@ -1099,6 +1104,8 @@ impl VisiCutR {
                 after_preview: None,
                 parameters: None,
                 launch_options: None,
+                page_choice: None,
+                pages_chosen: false,
             },
             devices,
             jobs,
@@ -1470,6 +1477,7 @@ impl VisiCutR {
 
     fn modal_open(&self) -> bool {
         self.background.reading.is_some()
+            || self.background.page_choice.is_some()
             || self.messages.alert.is_some()
             || self.pending.asking()
             || self.pending.import.is_some()
@@ -1483,8 +1491,23 @@ impl VisiCutR {
         if import::is_prefetched(paths.iter().map(PathBuf::as_path)) {
             return false;
         }
-        if self.background.reading.is_some() {
+        if self.background.reading.is_some() || self.background.page_choice.is_some() {
             self.messages.status = tr("Bitte warten, bis die Dateien gelesen sind").into();
+            return true;
+        }
+        // Mehrseitige PDF-Dateien: erst die Seite wählen lassen. Neu laden
+        // liest die zuletzt gewählte Seite.
+        let pdfs: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| import::is_pdf(p))
+            .cloned()
+            .collect();
+        if !std::mem::take(&mut self.background.pages_chosen)
+            && !pdfs.is_empty()
+            && !matches!(then, Deferred::Reload)
+        {
+            self.background.page_choice = Some(page_choice_ui::PageChoice::new(pdfs, then));
+            ctx.request_repaint();
             return true;
         }
         let (sender, result) = std::sync::mpsc::channel();
@@ -1535,6 +1558,13 @@ impl VisiCutR {
         };
         import::install(prefetched);
         let fit_policy = std::mem::replace(&mut self.fit_policy, fit_policy);
+        self.resume(ctx, then);
+        self.fit_policy = fit_policy;
+        import::uninstall();
+    }
+
+    /// Setzt einen aufgeschobenen Import fort.
+    fn resume(&mut self, ctx: &egui::Context, then: Deferred) {
         match then {
             // Mit Rückfrage, falls inzwischen ungesicherte Änderungen entstanden.
             // Neue Rückfrage nur, wenn inzwischen ungesicherte Änderungen
@@ -1548,8 +1578,29 @@ impl VisiCutR {
             Deferred::Request(request) => self.open_request(ctx, request),
             Deferred::Reload => self.reload(ctx),
         }
-        self.fit_policy = fit_policy;
-        import::uninstall();
+    }
+
+    /// Fragt nach der Seite mehrseitiger PDF-Dateien; danach geht der
+    /// Import weiter.
+    fn page_choice_dialog(&mut self, ctx: &egui::Context) {
+        let Some(choice) = self.background.page_choice.as_mut() else {
+            return;
+        };
+        match choice.show(ctx) {
+            page_choice_ui::Answer::Open => {}
+            page_choice_ui::Answer::Cancel => {
+                self.background.page_choice = None;
+                self.cancel_execute();
+                self.messages.status = tr("Import abgebrochen").into();
+            }
+            page_choice_ui::Answer::Done => {
+                if let Some(choice) = self.background.page_choice.take() {
+                    self.background.pages_chosen = true;
+                    self.resume(ctx, choice.then);
+                    self.background.pages_chosen = false;
+                }
+            }
+        }
     }
 
     fn reset_project(&mut self) {
@@ -1611,10 +1662,10 @@ impl VisiCutR {
     /// Texturen für alle Teile von `project`; Grafiken, die schon angezeigt
     /// werden, behalten ihre Textur, die übrigen werden gezeichnet.
     #[allow(clippy::type_complexity)]
-    fn textures_for(
-        &self,
+    fn textures_for<'a>(
+        &'a self,
         ctx: &egui::Context,
-        project: &Project,
+        project: &'a Project,
     ) -> Result<
         (
             Option<egui::TextureHandle>,
@@ -1622,27 +1673,40 @@ impl VisiCutR {
         ),
         String,
     > {
-        let existing: Vec<(&str, &egui::TextureHandle)> = std::iter::once(&self.textures.active)
-            .chain(&self.textures.parts)
-            .zip(
-                std::iter::once(self.project.svg.as_str())
-                    .chain(self.project.parts.iter().map(|p| p.svg.as_str())),
-            )
-            .filter_map(|(texture, svg)| texture.as_ref().map(|t| (svg, t)))
+        // Parts with the same drawing share one texture, the ones shown so
+        // far and the ones made here: hundreds of equal parts (a nested
+        // sheet, a project file) need one preview, not hundreds.
+        let mut known: std::collections::HashMap<&str, egui::TextureHandle> =
+            std::iter::once(&self.textures.active)
+                .chain(&self.textures.parts)
+                .zip(
+                    std::iter::once(self.project.svg.as_str())
+                        .chain(self.project.parts.iter().map(|p| p.svg.as_str())),
+                )
+                .filter_map(|(texture, svg)| texture.clone().map(|t| (svg, t)))
+                .collect();
+        // Alle Vorschauen zusammen bleiben in einem Pixelbudget: Viele
+        // verschiedene Teile werden kleiner gezeichnet (svg::preview_side).
+        let drawings: std::collections::HashSet<&str> = std::iter::once(project.svg.as_str())
+            .chain(project.parts.iter().map(|p| p.svg.as_str()))
+            .filter(|svg| !svg.is_empty())
             .collect();
-        let texture = |svg: &str| -> Result<Option<egui::TextureHandle>, String> {
+        let side = svg::preview_side(drawings.len());
+        let mut texture = |svg: &'a str| -> Result<Option<egui::TextureHandle>, String> {
             if svg.is_empty() {
                 return Ok(None);
             }
-            if let Some((_, texture)) = existing.iter().find(|(s, _)| *s == svg) {
-                return Ok(Some((*texture).clone()));
+            if let Some(texture) = known.get(svg) {
+                return Ok(Some(texture.clone()));
             }
-            let preview = svg::render(svg)?;
-            Ok(Some(ctx.load_texture(
+            let preview = svg::render_within(svg, side)?;
+            let texture = ctx.load_texture(
                 "SVG",
                 color_image(preview.pixmap),
                 egui::TextureOptions::LINEAR,
-            )))
+            );
+            known.insert(svg, texture.clone());
+            Ok(Some(texture))
         };
         let active = texture(&project.svg)?;
         let others = project
@@ -1672,13 +1736,18 @@ impl VisiCutR {
         if self.textures.active.is_none() {
             return;
         }
-        self.checkpoint();
-        let mut all = self.all_textures();
-        all.push(self.textures.active.clone());
         let mut part = self.project.active();
         part.x_mm += 5.0;
         part.y_mm += 5.0;
-        self.project.add_part(part);
+        let mut next = self.project.clone();
+        if let Err(error) = next.add_part(part) {
+            self.messages.status = error.to_string();
+            return;
+        }
+        self.checkpoint();
+        let mut all = self.all_textures();
+        all.push(self.textures.active.clone());
+        self.project = next;
         self.arrange_textures(all);
         self.file.dirty = true;
         self.messages.status = tr("Teil dupliziert · Widerrufen macht es rückgängig").into();
@@ -1760,7 +1829,7 @@ impl VisiCutR {
         self.project.part_text = None;
         // Abschneiden am Bettrand gilt nur für die Zeichnung, für die es
         // bestätigt wurde.
-        self.project.clip_to_bed = false;
+        self.project.clip_to_bed = None;
         self.project.name = name;
         self.project.width_mm = preview.width_mm;
         self.project.height_mm = preview.height_mm;
@@ -1842,7 +1911,11 @@ impl VisiCutR {
             if let Some(whole) = visicut_core::svg_import::fit_to_content(&imported.svg) {
                 match self.fit_policy {
                     Some(true) => imported.svg = whole,
-                    Some(false) => {}
+                    // Nur die Zeichenfläche: was außerhalb liegt, zeigt die
+                    // Arbeitsfläche nicht und wird deshalb auch nicht gelasert.
+                    Some(false) => {
+                        imported.svg = visicut_core::svg_import::frame_drawing(imported.svg, false)
+                    }
                     None => {
                         self.pending.import = Some(PendingImport {
                             paths: vec![path.to_owned()],
@@ -5415,6 +5488,8 @@ impl VisiCutR {
             self.engrave_trim_dialog(ctx);
         } else if self.pending.send.is_some() {
             self.send_dialog(ctx);
+        } else if self.background.page_choice.is_some() {
+            self.page_choice_dialog(ctx);
         } else {
             self.reading_dialog(ctx);
         }
@@ -6073,7 +6148,13 @@ impl VisiCutR {
 
     #[cfg(feature = "screenshot")]
     fn capture(&mut self, ctx: &egui::Context) {
-        let computing = self.preview.computing() || self.background.reading.is_some();
+        let computing = self.preview.computing()
+            || self.background.reading.is_some()
+            || self
+                .background
+                .page_choice
+                .as_ref()
+                .is_some_and(page_choice_ui::PageChoice::probing);
         let Some((path, frames)) = &mut self.capture else {
             return;
         };
@@ -6992,11 +7073,13 @@ mod tests {
             width_mm: 10.0,
             ..Project::default()
         };
-        project.add_part(Part {
-            name: String::new(),
-            width_mm: 20.0,
-            ..project.active()
-        });
+        project
+            .add_part(Part {
+                name: String::new(),
+                width_mm: 20.0,
+                ..project.active()
+            })
+            .unwrap();
         project.select_part(0);
         assert_eq!(part_summary(&project, 0).0, "A");
         assert_eq!(part_summary(&project, 1).1, 20.0);

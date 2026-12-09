@@ -37,6 +37,8 @@ base64 = "0.22"
 boa_engine = { version = "0.21.1", default-features = false }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 epaint_default_fonts = "=0.33.3"
+# Derselbe Leser für `data:`-URIs wie usvg (src/svg.rs, `svg_image_size`).
+data-url = "0.3"
 i_overlay = "9.1"
 # Eingebettete Bilder vor dem Dekodieren prüfen (src/svg.rs, `data:`-URIs).
 imagesize = "0.13"
@@ -60,8 +62,10 @@ zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL"] }
 
-# Linux: Speichergrenze des Skript-Hilfsprozesses (src/import/plf/script.rs).
-[target.'cfg(target_os = "linux")'.dependencies]
+# Linux: Speichergrenze des Skript-Hilfsprozesses (src/import/worker.rs);
+# Unix: Prozessgruppe eines hängenden Aufnahmebefehls beenden
+# (src/bin/visicutr-cameraserver.rs).
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # Windows: Dateitypen im Benutzerzweig der Registry zuordnen (src/file_types.rs).

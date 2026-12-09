@@ -5645,22 +5645,31 @@ impl VisiCutR {
             });
         });
         match choice {
-            Some(whole) => {
-                self.fit_policy = Some(whole);
-                // Mehrere Dateien auf ein leeres Projekt: alle hinzufügen,
-                // nicht nur die erste öffnen.
-                if pending.replace && pending.paths.len() == 1 {
-                    if let Err(e) = self.open_path(ctx, &pending.paths[0]) {
-                        self.report(e);
-                    }
-                } else {
-                    self.drop_files(ctx, pending.paths);
-                }
-                self.fit_policy = None;
-            }
+            Some(whole) => self.continue_import(ctx, pending, whole),
             None if cancel || modal.should_close() => self.cancel_execute(),
             None => self.pending.import = Some(pending),
         }
+    }
+
+    /// Setzt den Import nach der Wahl „Alles importieren“ (`whole`) oder
+    /// „Nur Zeichenfläche“ fort.
+    fn continue_import(&mut self, ctx: &egui::Context, pending: PendingImport, whole: bool) {
+        self.fit_policy = Some(whole);
+        // Die PDF-Seiten sind schon gewählt: nicht erneut fragen,
+        // sonst ginge die Wahl hier verloren und dieser Dialog käme
+        // nach der Seitenwahl wieder.
+        self.background.pages_chosen = true;
+        // Mehrere Dateien auf ein leeres Projekt: alle hinzufügen,
+        // nicht nur die erste öffnen.
+        if pending.replace && pending.paths.len() == 1 {
+            if let Err(e) = self.open_path(ctx, &pending.paths[0]) {
+                self.report(e);
+            }
+        } else {
+            self.drop_files(ctx, pending.paths);
+        }
+        self.background.pages_chosen = false;
+        self.fit_policy = None;
     }
 
     /// Zeichnung größer als der Bauraum: nur den Teil auf dem Bett lasern,
@@ -7018,6 +7027,43 @@ mod tests {
         assert_eq!(project.port, b.port);
         assert_eq!(project.machine, b.machine);
         assert!(!project.rotary_axis);
+    }
+
+    #[test]
+    fn import_choice_after_the_pdf_page_choice_does_not_ask_for_the_page_again() {
+        // Seite gewählt, dann „Alles importieren“ / „Nur Zeichenfläche“:
+        // Der Import fragte wieder nach der Seite, vergaß dabei die Wahl und
+        // landete nach der Seitenwahl wieder in derselben Rückfrage.
+        let dir = std::env::temp_dir().join(format!("visicutr-pdf-choice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("zwei-seiten.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let ctx = egui::Context::default();
+        for replace in [true, false] {
+            for whole in [true, false] {
+                let mut app = VisiCutR::initial(
+                    settings::AppSettings::default(),
+                    devices_ui::DeviceUi::from_store(Default::default()),
+                    jobs_ui::JobUi::bundled(),
+                );
+                let pending = PendingImport {
+                    paths: vec![pdf.clone()],
+                    replace,
+                    names: vec![file_name(&pdf)],
+                };
+                app.continue_import(&ctx, pending, whole);
+                assert!(
+                    app.background.page_choice.is_none(),
+                    "Seitenwahl erneut gefragt (replace {replace}, whole {whole})"
+                );
+                let reading = app.background.reading.as_ref().expect("Datei wird gelesen");
+                assert_eq!(reading.fit_policy, Some(whole), "Wahl verloren");
+                // Nichts davon wirkt auf den nächsten Import.
+                assert!(!app.background.pages_chosen);
+                assert_eq!(app.fit_policy, None);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

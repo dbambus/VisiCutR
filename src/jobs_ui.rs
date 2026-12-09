@@ -1746,7 +1746,17 @@ impl JobUi {
             );
             Templates::default()
         });
-        let ui = Self {
+        (Self::new(library, custom, templates), error)
+    }
+
+    /// Ohne Konfigurationsverzeichnis: FAU-Katalog, keine eigenen Vorlagen.
+    #[cfg(test)]
+    pub fn bundled() -> Self {
+        Self::new(Library::bundled(), false, Templates::default())
+    }
+
+    fn new(library: Library, custom: bool, templates: Templates) -> Self {
+        Self {
             library,
             custom,
             own_material: false,
@@ -1764,8 +1774,7 @@ impl JobUi {
             renaming: None,
             template_status: None,
             profile_status: None,
-        };
-        (ui, error)
+        }
     }
 
     /// Profiles of the lasercutter used for presets and the material choice.

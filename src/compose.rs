@@ -1090,8 +1090,9 @@ pub fn array(
     Ok(result)
 }
 
-/// Bounding-box nesting: copies of every part (top-level object, or object
-/// of a top-level layer) of every loaded file are placed into the sheet,
+/// Bounding-box nesting: copies of every part (with several loaded files
+/// each file as a whole, otherwise every top-level object or object of a
+/// top-level layer) are placed into the sheet,
 /// largest first, with the free-rectangle method; parts may be turned as the
 /// settings allow. Each file stays a part of its own with its assignment and
 /// keeps the copies of its objects; a file none of whose objects fit is
@@ -1117,7 +1118,16 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
             .map(|part| project.part_view(part))
             .collect()
     };
-    let shared = files.iter().map(parts).collect::<Result<Vec<_>, _>>()?;
+    let mut shared = files.iter().map(parts).collect::<Result<Vec<_>, _>>()?;
+    // Several files: each is placed as a whole, its objects keep their
+    // arrangement.
+    if files.len() > 1 {
+        for file in &mut shared {
+            file.parts = Part::whole(std::mem::take(&mut file.parts))
+                .into_iter()
+                .collect();
+        }
+    }
     // All parts of all files in one list, file by file.
     let mut pieces: Vec<&Part> = Vec::new();
     let mut owner = Vec::new();
@@ -1778,13 +1788,39 @@ struct Part {
     bounds: [f64; 4],
     /// Convex hull of the outline on the bed (mm).
     hull: Vec<[f64; 2]>,
-    /// Start tags of the groups between the root and the part, outermost
+    /// Its source elements in drawing order: one, or all of a file nested
+    /// as a whole.
+    pieces: Vec<Piece>,
+    /// Ends of all id values in the opening tags and the bodies.
+    ids: Vec<usize>,
+}
+
+/// One source element of a part.
+struct Piece {
+    /// Start tags of the groups between the root and the element, outermost
     /// first, with their end tags.
     opening: Vec<std::ops::Range<usize>>,
     closing: Vec<String>,
     body: std::ops::Range<usize>,
-    /// Ends of all id values in the opening tags and the body.
-    ids: Vec<usize>,
+}
+
+impl Part {
+    /// All measured parts of a file as one; `None` without parts.
+    fn whole(parts: Vec<Part>) -> Option<Part> {
+        let mut parts = parts.into_iter();
+        let mut whole = parts.next()?;
+        for part in parts {
+            whole.bounds = union(Some(whole.bounds), Some(part.bounds)).unwrap_or(whole.bounds);
+            whole.hull.extend(part.hull);
+            whole.objects.extend(part.objects);
+            whole.pieces.extend(part.pieces);
+            whole.ids.extend(part.ids);
+        }
+        whole.ids.sort_unstable();
+        whole.ids.dedup();
+        whole.hull = convex_hull(std::mem::take(&mut whole.hull));
+        Some(whole)
+    }
 }
 
 /// Source pieces shared by all parts of a document.
@@ -1812,10 +1848,13 @@ impl Parts {
             text.push_str(&source[position..range.end]);
             text
         };
-        let mut text: String = part.opening.iter().map(piece).collect();
-        text += &piece(&part.body);
-        for closing in part.closing.iter().rev() {
-            text += closing;
+        let mut text = String::new();
+        for element in &part.pieces {
+            text.extend(element.opening.iter().map(piece));
+            text += &piece(&element.body);
+            for closing in element.closing.iter().rev() {
+                text += closing;
+            }
         }
         text
     }
@@ -2134,9 +2173,11 @@ fn source_part(
         objects,
         bounds: [0.0; 4],
         hull: Vec::new(),
-        opening,
-        closing,
-        body: node.range(),
+        pieces: vec![Piece {
+            opening,
+            closing,
+            body: node.range(),
+        }],
         ids,
     })
 }
@@ -3430,6 +3471,41 @@ mod tests {
         for part in twice.project.all_parts() {
             assert_eq!(selection::objects(&part.svg).unwrap().len(), 2);
         }
+    }
+
+    #[test]
+    fn nesting_several_files_places_each_file_as_a_whole() {
+        // Two small squares in opposite corners of a 60 × 40 mm drawing.
+        let file = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><rect width="10" height="10" fill="none" stroke="red" stroke-width="0.1"/><rect x="50" y="30" width="10" height="10" fill="none" stroke="red" stroke-width="0.1"/></svg>"#;
+        let first = Project {
+            svg: file.into(),
+            part_name: "A".into(),
+            width_mm: 60.0,
+            height_mm: 40.0,
+            ..Default::default()
+        };
+        let (two, _) = add_part(&first, "B", file, Vec::new()).unwrap();
+        let settings = NestSettings {
+            area_mm: [0.0, 0.0, 200.0, 100.0],
+            rotation: NestRotation::None,
+            ..NestSettings::default()
+        };
+        let nested = nest(&two, &settings).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        for part in nested.project.all_parts() {
+            // The squares keep their distance instead of moving together.
+            assert!((part.width_mm - 60.0).abs() < 0.2, "{}", part.width_mm);
+            assert!((part.height_mm - 40.0).abs() < 0.2, "{}", part.height_mm);
+            assert_eq!(selection::objects(&part.svg).unwrap().len(), 2);
+        }
+        // A single file still nests its objects one by one.
+        let single = nest(&first, &settings).unwrap();
+        assert_eq!(single.placed, 2);
+        assert!(
+            single.project.width_mm < 30.0,
+            "{}",
+            single.project.width_mm
+        );
     }
 
     #[test]

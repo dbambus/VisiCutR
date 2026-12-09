@@ -3793,14 +3793,23 @@ impl VisiCutR {
         for index in 0..self.project.part_count() {
             let (name, width, height) = part_summary(&self.project, index);
             let active = index == self.project.active_part;
-            let title = egui::RichText::new(part_title(name, index));
+            let full = part_title(name, index);
+            let title = egui::RichText::new(&full);
+            let title = if active { title.strong() } else { title };
+            // Größe zuerst rechts, der Name kürzt sich auf den Rest: ein langer
+            // Dateiname darf die Seitenleiste nicht über ihre Breite schieben.
             ui.horizontal(|ui| {
-                let title = if active { title.strong() } else { title };
-                if ui.selectable_label(active, title).clicked() {
-                    select = Some(index);
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.weak(format!("{width:.0} × {height:.0} mm"));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::selectable(active, title).truncate())
+                            .on_hover_text(&full)
+                            .clicked()
+                        {
+                            select = Some(index);
+                        }
+                    });
                 });
             });
         }
@@ -6787,8 +6796,17 @@ impl VisiCutR {
                     .inner_margin(0.0),
             )
             .show(ctx, |ui| {
-                commands.extend(self.device_card(ui));
-                egui::ScrollArea::vertical().show(ui, |ui| commands.extend(self.sidebar(ui)));
+                // Inhalt in einer festen Fläche: ein zu breites Element (langer
+                // Dateiname, lange Übersetzung) wird abgeschnitten, statt die
+                // Leiste zu verbreitern und einen Spalt vor der Arbeitsfläche
+                // zu lassen.
+                let rect = ui.available_rect_before_wrap();
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                inner.set_clip_rect(rect.intersect(ui.clip_rect()));
+                commands.extend(self.device_card(&mut inner));
+                egui::ScrollArea::vertical()
+                    .show(&mut inner, |ui| commands.extend(self.sidebar(ui)));
+                ui.advance_cursor_after_rect(rect);
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0.0))

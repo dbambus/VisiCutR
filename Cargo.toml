@@ -80,6 +80,14 @@ winresource = "0.1"
 lto = "thin"
 strip = true
 
+# Schnelles Bauen beim Entwickeln: wie release, aber ohne LTO
+# (Neubau nach einer Änderung etwa 10 s statt 50 s). Eigenes Verzeichnis
+# target/fast, damit release seine Abhängigkeiten behält.
+# Aufruf: cargo run --profile fast
+[profile.fast]
+inherits = "release"
+lto = false
+
 # The JavaScript engine only runs small import scripts: optimise it for size.
 [profile.release.package.boa_engine]
 opt-level = "z"

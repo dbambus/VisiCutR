@@ -3,7 +3,38 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
-## Unveröffentlicht
+## 1.0.5 – 09.12.2026
+
+PDF-Seitenwahl, Nesting über alle Dateien, Mehrfachauswahl bei der
+Objektzuordnung, neue Kamera im FAU FabLab und Korrekturen aus dem Audit
+von 1.0.4.
+
+- **PDF-Import mit Seitenwahl:** Bei PDF-Dateien mit mehreren Seiten
+  fragt ein Dialog, welche Seite importiert wird, und zeigt jede Seite als
+  Vorschau mit ihrer Größe in mm. Die Wahl gilt für die Sitzung, auch beim
+  Neu laden. Eine Seite, an der die Vorschau scheitert, bleibt ohne Bild;
+  die übrigen werden trotzdem gezeigt.
+- **Nesting über alle geladenen Dateien:** Das Nesting ordnet alle
+  geöffneten Dateien gemeinsam an, nicht nur das gewählte Teil. Jede Datei
+  wird dabei als Ganzes platziert, ihre Objekte behalten ihre Anordnung.
+  Eine einzelne Datei wird weiter Objekt für Objekt verschachtelt.
+  Standardmäßig bleibt 1 mm Abstand zwischen den Teilen.
+- **Mehrere Objekte gemeinsam zuordnen:** In der Objektzuordnung
+  „Einzeln“ lassen sich mehrere Objekte wählen, in der Liste (Klick,
+  ⌘/Strg-Klick, Shift-Klick) oder direkt auf der Arbeitsfläche. Die
+  Zuordnung gilt dann für alle gewählten Objekte.
+- **Kamera im FAU FabLab:** Das mitgelieferte Gerät nutzt die neue
+  Kamera-Adresse und die Kalibrierung der Raspberry Pi Camera v3. Bereits
+  eingerichtete Geräte behalten ihre eigenen Einstellungen.
+- **PDF-Import drehte sich im Kreis:** Nach der Seitenwahl und „Alles
+  importieren“ oder „Nur Zeichenfläche“ fragte der Import erneut nach der
+  Seite und danach wieder nach dem Überstand.
+- **Verschieben:** Ausgeblendete Teile einer Zeichnung (z. B. eine
+  Bildunterschrift neben einer PDF-Seite bei „Nur Zeichenfläche“) zählen
+  nicht mehr zur Größe. Das Motiv ließ sich sonst nicht bis an den
+  Ursprung schieben.
+- **Seitenleiste:** Lange Dateinamen werden mit „…“ gekürzt und
+  verbreitern die Leiste nicht mehr.
 
 Korrekturen aus dem Audit von 1.0.4.
 

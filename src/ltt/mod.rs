@@ -17,9 +17,9 @@ use crate::{
 };
 use resvg::{tiny_skia, usvg};
 use std::{
-    io::Write,
+    io::{Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MACHINE_DPI: f64 = 4000.0;
@@ -1997,17 +1997,45 @@ fn compress(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// After a file that is followed by another one: how long to wait at most
+/// for the laser to close the connection. Only then has it read the whole
+/// file; a new connection while it still reads made it abort the first
+/// file with "Bad length" and drop the second.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
+/// Pause before each further file of an order, so the controller can store
+/// the previous one.
+const BETWEEN_FILES: Duration = Duration::from_secs(2);
+
 pub fn transmit_jobs(host: &str, port: u16, jobs: &[OutputJob]) -> Result<Vec<String>, LttError> {
-    transmit_jobs_with(jobs, |bytes| transmit(host, port, bytes))
+    transmit_jobs_paced(host, port, jobs, CLOSE_WAIT, BETWEEN_FILES)
 }
 
+fn transmit_jobs_paced(
+    host: &str,
+    port: u16,
+    jobs: &[OutputJob],
+    close_wait: Duration,
+    pause: Duration,
+) -> Result<Vec<String>, LttError> {
+    transmit_jobs_with(jobs, |bytes, first, last| {
+        if !first {
+            std::thread::sleep(pause);
+        }
+        // The last file needs no wait: nothing follows that could interrupt
+        // it (one file per order is how Java sends, and works).
+        transmit_waiting(host, port, bytes, (!last).then_some(close_wait))
+    })
+}
+
+/// Sends the jobs in order; `send` gets the bytes and whether the job is the
+/// first and the last one.
 fn transmit_jobs_with(
     jobs: &[OutputJob],
-    mut send: impl FnMut(&[u8]) -> Result<(), LttError>,
+    mut send: impl FnMut(&[u8], bool, bool) -> Result<(), LttError>,
 ) -> Result<Vec<String>, LttError> {
     let mut sent = Vec::new();
-    for job in jobs {
-        if let Err(error) = send(&job.bytes) {
+    for (index, job) in jobs.iter().enumerate() {
+        if let Err(error) = send(&job.bytes, index == 0, index + 1 == jobs.len()) {
             return Err(LttError::PartlySent {
                 job: job.name.clone(),
                 error: Box::new(error),
@@ -2020,6 +2048,17 @@ fn transmit_jobs_with(
 }
 
 pub fn transmit(host: &str, port: u16, bytes: &[u8]) -> Result<(), LttError> {
+    transmit_waiting(host, port, bytes, None)
+}
+
+/// Like `transmit`; with `close_wait` it then waits up to that long for the
+/// laser to close the connection.
+fn transmit_waiting(
+    host: &str,
+    port: u16,
+    bytes: &[u8],
+    close_wait: Option<Duration>,
+) -> Result<(), LttError> {
     if host.trim().is_empty() || port == 0 {
         return Err(LttError::MissingAddress);
     }
@@ -2042,7 +2081,30 @@ pub fn transmit(host: &str, port: u16, bytes: &[u8]) -> Result<(), LttError> {
     stream.write_all(bytes).map_err(LttError::Transfer)?;
     stream.flush()?;
     stream.shutdown(Shutdown::Write)?;
+    if let Some(limit) = close_wait {
+        wait_for_close(&mut stream, limit);
+    }
     Ok(())
+}
+
+/// Reads (and discards) until the peer closes the connection, an error
+/// occurs or `limit` has passed. Whatever ends it, the file is sent; the
+/// wait only keeps the next connection away while the laser still reads.
+fn wait_for_close(stream: &mut TcpStream, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    let mut buffer = [0u8; 512];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2828,7 +2890,7 @@ mod tests {
     fn batch_transfer_stops_on_error_and_reports_already_sent_names() {
         let job = prepare(&three_modes()).unwrap();
         let mut calls = 0;
-        let error = transmit_jobs_with(&job.jobs, |_| {
+        let error = transmit_jobs_with(&job.jobs, |_, _, _| {
             calls += 1;
             if calls == 2 {
                 Err(LttError::NoConnection)
@@ -2842,7 +2904,7 @@ mod tests {
         assert!(error.contains(&job.jobs[0].name));
         assert!(error.contains(&job.jobs[1].name));
         assert!(!error.contains(&job.jobs[2].name));
-        let sent = transmit_jobs_with(&job.jobs, |_| Ok(())).unwrap();
+        let sent = transmit_jobs_with(&job.jobs, |_, _, _| Ok(())).unwrap();
         assert_eq!(
             sent,
             job.jobs.iter().map(|j| j.name.clone()).collect::<Vec<_>>()
@@ -2884,13 +2946,99 @@ mod tests {
             }
             payloads
         });
-        let sent = transmit_jobs("127.0.0.1", port, &job.jobs).unwrap();
+        let sent = transmit_jobs_paced(
+            "127.0.0.1",
+            port,
+            &job.jobs,
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        )
+        .unwrap();
         assert_eq!(sent.len(), 3);
         let received = receiver.join().unwrap();
         assert_eq!(received.len(), 3);
         for (bytes, output) in received.iter().zip(&job.jobs) {
             assert_eq!(*bytes, output.bytes);
         }
+    }
+
+    #[test]
+    fn next_file_waits_until_the_laser_closed_the_previous_connection() {
+        use std::io::Read;
+        let job = prepare(&three_modes()).unwrap();
+        assert!(job.jobs.len() >= 2);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let receiver = std::thread::spawn(move || {
+            // A slow controller: it reads the first file, keeps the
+            // connection open a while and only then closes it. No second
+            // connection may be waiting before that.
+            let (mut first, _) = listener.accept().unwrap();
+            first
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            first.read_to_end(&mut bytes).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            listener.set_nonblocking(true).unwrap();
+            if listener.accept().is_ok() {
+                // Old behaviour: the next file is already knocking.
+                return Err("second connection while the first was still open");
+            }
+            let closed = Instant::now();
+            drop(first);
+            listener.set_nonblocking(false).unwrap();
+            let (mut second, _) = listener.accept().unwrap();
+            let gap = closed.elapsed();
+            second.set_nonblocking(false).unwrap();
+            second
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut rest = Vec::new();
+            second.read_to_end(&mut rest).unwrap();
+            drop(second);
+            // Further files: read them so the sender can finish.
+            for _ in 2..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut more = Vec::new();
+                stream.read_to_end(&mut more).unwrap();
+            }
+            Ok((bytes, gap))
+        });
+        // On failure the receiver stops listening and later files fail;
+        // its verdict comes first.
+        let sent = transmit_jobs_paced(
+            "127.0.0.1",
+            port,
+            &job.jobs,
+            Duration::from_secs(5),
+            Duration::from_millis(100),
+        );
+        let (bytes, gap) = receiver.join().unwrap().unwrap();
+        sent.unwrap();
+        assert_eq!(bytes, job.jobs[0].bytes);
+        assert!(gap >= Duration::from_millis(100), "{gap:?}");
+    }
+
+    #[test]
+    fn close_wait_ends_at_its_limit_when_the_laser_keeps_the_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let holder = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(stream);
+        });
+        let start = Instant::now();
+        transmit_waiting("127.0.0.1", port, b"x", Some(Duration::from_millis(300))).unwrap();
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        assert!(waited < Duration::from_millis(1500), "{waited:?}");
+        holder.join().unwrap();
     }
 
     #[test]

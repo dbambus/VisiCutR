@@ -1126,5 +1126,11 @@
   "Seite {page} importieren": "Pagina {page} importeren",
   "Seite {page}": "Pagina {page}",
   "keine Vorschau": "geen voorbeeld",
-  "Import abgebrochen": "Importeren geannuleerd"
+  "Import abgebrochen": "Importeren geannuleerd",
+  "{count} gewählt:": "{count} geselecteerd:",
+  "Zuordnen": "Toewijzen",
+  "Auswahl aufheben (Esc)": "Selectie opheffen (Esc)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Meerdere objecten kiezen: ⌘/Ctrl- of Shift-klik, in de lijst of op het werkvlak.",
+  "Zuordnen ({count} Objekte)": "Toewijzen ({count} objecten)",
+  "Aufheben": "Wissen"
 }

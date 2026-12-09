@@ -1126,5 +1126,11 @@
   "Seite {page} importieren": "Importa pagina {page}",
   "Seite {page}": "Pagina {page}",
   "keine Vorschau": "nessuna anteprima",
-  "Import abgebrochen": "Importazione annullata"
+  "Import abgebrochen": "Importazione annullata",
+  "{count} gewählt:": "{count} selezionati:",
+  "Zuordnen": "Assegna",
+  "Auswahl aufheben (Esc)": "Deseleziona (Esc)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Selezionare più oggetti: ⌘/Ctrl-clic o Maiusc-clic, nell'elenco o nell'area di lavoro.",
+  "Zuordnen ({count} Objekte)": "Assegna ({count} oggetti)",
+  "Aufheben": "Annulla"
 }

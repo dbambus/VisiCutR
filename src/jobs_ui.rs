@@ -23,7 +23,7 @@ pub fn operation_title(operation: Operation) -> &'static str {
 }
 
 /// Assignment of an object in the individual mode; `None` ignores it.
-fn assignment_title(operation: Option<Operation>) -> &'static str {
+pub fn assignment_title(operation: Option<Operation>) -> &'static str {
     operation.map_or_else(|| tr("Ignorieren"), operation_title)
 }
 
@@ -246,6 +246,57 @@ pub fn assign(
             step.objects.push(object);
         }
     }
+}
+
+/// Moves several objects to the step of `operation` (see [`assign`]).
+pub fn assign_all(
+    library: &Library,
+    project: &mut Project,
+    objects: &[usize],
+    operation: Option<Operation>,
+) {
+    for &object in objects {
+        assign(library, project, object, operation);
+    }
+}
+
+/// Klick auf eine Zeile der Objektliste: allein wählen, mit `toggle`
+/// (⌘/Strg) hinzufügen oder entfernen, mit `range` (Shift) alle Zeilen ab
+/// dem Anker wählen. Die Auswahl bleibt aufsteigend sortiert.
+fn click_selection(
+    selection: &mut Vec<usize>,
+    anchor: &mut Option<usize>,
+    index: usize,
+    toggle: bool,
+    range: bool,
+) {
+    match (*anchor, range, toggle) {
+        (Some(start), true, _) => {
+            let (a, b) = (start.min(index), start.max(index));
+            if !toggle {
+                selection.clear();
+            }
+            selection.extend(a..=b);
+        }
+        (_, _, true) => {
+            if let Some(position) = selection.iter().position(|o| *o == index) {
+                selection.remove(position);
+            } else {
+                selection.push(index);
+            }
+            *anchor = Some(index);
+        }
+        _ => {
+            if selection.len() == 1 && selection[0] == index {
+                selection.clear();
+            } else {
+                *selection = vec![index];
+            }
+            *anchor = Some(index);
+        }
+    }
+    selection.sort_unstable();
+    selection.dedup();
 }
 
 /// Takes over the material profile for one step; `false` if there is none.
@@ -862,9 +913,10 @@ struct Document {
 }
 
 impl Document {
-    fn refresh(&mut self, svg: &str) {
+    /// Liest die SVG neu, wenn sie sich geändert hat; `true` dann.
+    fn refresh(&mut self, svg: &str) -> bool {
         if self.svg.len() == svg.len() && self.svg == svg {
-            return;
+            return false;
         }
         self.svg = svg.to_string();
         self.resolved = None;
@@ -889,6 +941,7 @@ impl Document {
             }
         };
         self.values = mapping::values(svg).unwrap_or_default();
+        true
     }
 
     fn suggestions(&self, attribute: Attribute) -> &[(String, usize)] {
@@ -1661,6 +1714,11 @@ pub struct JobUi {
     /// Zeile unter der Maus im vorigen Bild.
     list_hover: Option<usize>,
     scrolled_to: Option<usize>,
+    /// In der Objektliste gewählte Objekte (aufsteigend); eine Zuordnung
+    /// gilt für alle.
+    selected_objects: Vec<usize>,
+    /// Zuletzt angeklickte Zeile, Anfang eines Shift-Bereichs.
+    selection_anchor: Option<usize>,
     /// Own mapping templates and the default for new projects.
     templates: Templates,
     /// Name field of „Als Vorlage sichern“.
@@ -1699,6 +1757,8 @@ impl JobUi {
             canvas_hover: None,
             list_hover: None,
             scrolled_to: None,
+            selected_objects: Vec::new(),
+            selection_anchor: None,
             templates,
             template_name: String::new(),
             renaming: None,
@@ -1761,6 +1821,52 @@ impl JobUi {
         }
     }
 
+    /// In „Einzeln“ gewählte Objekte, aufsteigend.
+    pub fn selected_objects(&self) -> &[usize] {
+        &self.selected_objects
+    }
+
+    /// Klick auf der Arbeitsfläche: `object` allein wählen, mit `toggle`
+    /// (⌘/Strg oder Shift) hinzufügen oder entfernen; ein Klick neben die
+    /// Objekte hebt die Auswahl auf.
+    pub fn click_object(&mut self, object: Option<usize>, toggle: bool) {
+        match object {
+            Some(i) if toggle => {
+                click_selection(
+                    &mut self.selected_objects,
+                    &mut self.selection_anchor,
+                    i,
+                    true,
+                    false,
+                );
+            }
+            Some(i) => {
+                self.selected_objects = vec![i];
+                self.selection_anchor = Some(i);
+            }
+            None if toggle => {}
+            None => self.clear_object_selection(),
+        }
+    }
+
+    /// Rechtsklick: ein nicht gewähltes Objekt wird allein gewählt, damit das
+    /// Kontextmenü für das Objekt unter der Maus gilt.
+    pub fn context_object(&mut self, object: usize) {
+        if !self.selected_objects.contains(&object) {
+            self.click_object(Some(object), false);
+        }
+    }
+
+    pub fn clear_object_selection(&mut self) {
+        self.selected_objects.clear();
+        self.selection_anchor = None;
+    }
+
+    /// Ordnet alle gewählten Objekte `operation` zu (`None`: ignorieren).
+    pub fn assign_selected(&self, project: &mut Project, operation: Option<Operation>) {
+        assign_all(self.active(), project, &self.selected_objects, operation);
+    }
+
     /// Objekt, das im Kontextmenü der Objektliste gelöscht wurde.
     pub fn take_deleted_object(&mut self) -> Option<usize> {
         self.delete_object.take()
@@ -1807,7 +1913,10 @@ impl JobUi {
     /// „Regeln“ und „Ignorieren“, danach die Bearbeitung (gesamtes Motiv
     /// oder ein Abschnitt je Schritt).
     pub fn processing(&mut self, ui: &mut egui::Ui, project: &mut Project, dirty: &mut bool) {
-        self.document.refresh(&project.svg);
+        if self.document.refresh(&project.svg) {
+            // Andere Objekte: die alte Auswahl passt nicht mehr.
+            self.clear_object_selection();
+        }
         crate::form::section(ui, tr("Objektzuordnung"), |ui| {
             if project.part_count() > 1 {
                 crate::form::caption(
@@ -1909,6 +2018,43 @@ impl JobUi {
             return;
         }
         let library = &self.library;
+        let count = self.document.objects.len();
+        self.selected_objects.retain(|o| *o < count);
+        let selection = self.selected_objects.clone();
+        let mut clear = false;
+        if selection.len() > 1 {
+            // Muss in die feste Breite der Seitenleiste passen; bricht sonst um.
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("{count} gewählt:", count = selection.len()));
+                crate::form::Dropdown::from_id_salt("objects-selection")
+                    .width(90.0)
+                    .selected_text(tr("Zuordnen"))
+                    .show_ui(ui, |ui| {
+                        let options = Operation::ALL.map(Some);
+                        for candidate in options.into_iter().chain([None]) {
+                            if ui
+                                .selectable_label(false, assignment_title(candidate))
+                                .clicked()
+                            {
+                                assign_all(library, project, &selection, candidate);
+                                *dirty = true;
+                            }
+                        }
+                    });
+                clear = ui
+                    .button(tr("Aufheben"))
+                    .on_hover_text(tr("Auswahl aufheben (Esc)"))
+                    .clicked();
+            });
+        } else if count > 1 {
+            crate::form::caption(
+                ui,
+                tr(
+                    "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.",
+                ),
+            );
+        }
+        let mut clicked = None;
         let mut row_hover = None;
         if self.canvas_hover.is_none() {
             self.scrolled_to = None;
@@ -1920,13 +2066,19 @@ impl JobUi {
             .max_height(5.0 * row)
             .show(ui, |ui| {
                 for (i, row) in self.document.objects.iter().enumerate() {
-                    // Ausgewählt: Objekt unter der Maus (Liste oder Arbeitsfläche).
-                    let selected = self.canvas_hover == Some(i) || self.list_hover == Some(i);
-                    let fill = if selected {
+                    let chosen = selection.contains(&i);
+                    // Hervorgehoben: gewählt oder unter der Maus (Liste oder
+                    // Arbeitsfläche).
+                    let hovered = self.canvas_hover == Some(i) || self.list_hover == Some(i);
+                    let fill = if chosen {
+                        ui.visuals().selection.bg_fill.gamma_multiply(0.8)
+                    } else if hovered {
                         ui.visuals().selection.bg_fill.gamma_multiply(0.45)
                     } else {
                         egui::Color32::TRANSPARENT
                     };
+                    // Die Zuordnung einer gewählten Zeile gilt für die ganze Auswahl.
+                    let targets: Vec<usize> = if chosen { selection.clone() } else { vec![i] };
                     let line = egui::Frame::new()
                         .fill(fill)
                         .corner_radius(4.0)
@@ -1941,15 +2093,18 @@ impl JobUi {
                                     .show_ui(ui, |ui| {
                                         let options = Operation::ALL.map(Some);
                                         for candidate in options.into_iter().chain([None]) {
+                                            let differs = targets
+                                                .iter()
+                                                .any(|o| assignment(project, *o) != candidate);
                                             if ui
                                                 .selectable_label(
                                                     current == candidate,
                                                     assignment_title(candidate),
                                                 )
                                                 .clicked()
-                                                && current != candidate
+                                                && differs
                                             {
-                                                assign(library, project, i, candidate);
+                                                assign_all(library, project, &targets, candidate);
                                                 *dirty = true;
                                             }
                                         }
@@ -1961,6 +2116,9 @@ impl JobUi {
                                             .sense(egui::Sense::click()),
                                     )
                                     .on_hover_text(&row.label);
+                                if label.clicked() {
+                                    clicked = Some(i);
+                                }
                                 label.context_menu(|ui| {
                                     if ui.button(tr("Objekt löschen")).clicked() {
                                         self.delete_object = Some(i);
@@ -1978,6 +2136,19 @@ impl JobUi {
                     }
                 }
             });
+        if clear {
+            self.clear_object_selection();
+        }
+        if let Some(i) = clicked {
+            let modifiers = ui.input(|input| input.modifiers);
+            click_selection(
+                &mut self.selected_objects,
+                &mut self.selection_anchor,
+                i,
+                modifiers.command,
+                modifiers.shift,
+            );
+        }
         self.list_hover = row_hover;
         self.hovered_object = row_hover.or(self.canvas_hover);
     }
@@ -2822,6 +2993,56 @@ mod tests {
         );
         let mark = default_step(&library, &marking, Operation::Mark);
         assert_eq!(mark.power_percent, 0.0);
+    }
+
+    #[test]
+    fn list_selection_follows_clicks_and_modifiers() {
+        let (mut selection, mut anchor) = (Vec::new(), None);
+        click_selection(&mut selection, &mut anchor, 2, false, false);
+        assert_eq!(selection, [2]);
+        click_selection(&mut selection, &mut anchor, 5, true, false);
+        assert_eq!(selection, [2, 5]);
+        click_selection(&mut selection, &mut anchor, 2, true, false);
+        assert_eq!(selection, [5]);
+        // Shift: Bereich ab dem zuletzt angeklickten Objekt (2), ersetzt die Auswahl.
+        click_selection(&mut selection, &mut anchor, 4, false, true);
+        assert_eq!(selection, [2, 3, 4]);
+        // ⌘/Strg+Shift: Bereich zur Auswahl hinzufügen.
+        click_selection(&mut selection, &mut anchor, 0, true, true);
+        assert_eq!(selection, [0, 1, 2, 3, 4]);
+        click_selection(&mut selection, &mut anchor, 1, false, false);
+        assert_eq!(selection, [1]);
+        // Nochmals: Auswahl aufheben.
+        click_selection(&mut selection, &mut anchor, 1, false, false);
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn several_objects_are_assigned_together() {
+        let library = library();
+        let mut p = project();
+        set_mode(
+            &library,
+            &mut p,
+            AssignmentMode::Objects,
+            4,
+            &mapping::predefined()[0],
+        );
+        assign_all(&library, &mut p, &[0, 2, 3], Some(Operation::Cut));
+        let operations: Vec<_> = (0..4).map(|o| assignment(&p, o)).collect();
+        assert_eq!(
+            operations,
+            [
+                Some(Operation::Cut),
+                Some(Operation::Engrave),
+                Some(Operation::Cut),
+                Some(Operation::Cut)
+            ]
+        );
+        assign_all(&library, &mut p, &[1, 2], None);
+        assert_eq!(assignment(&p, 1), None);
+        assert_eq!(assignment(&p, 2), None);
+        assert_eq!(assignment(&p, 3), Some(Operation::Cut));
     }
 
     #[test]

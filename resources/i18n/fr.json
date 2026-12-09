@@ -1126,5 +1126,11 @@
   "Seite {page} importieren": "Importer la page {page}",
   "Seite {page}": "Page {page}",
   "keine Vorschau": "pas d'aperçu",
-  "Import abgebrochen": "Importation annulée"
+  "Import abgebrochen": "Importation annulée",
+  "{count} gewählt:": "{count} sélectionnés :",
+  "Zuordnen": "Attribuer",
+  "Auswahl aufheben (Esc)": "Désélectionner (Échap)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Sélectionner plusieurs objets : ⌘/Ctrl-clic ou Maj-clic, dans la liste ou sur la zone de travail.",
+  "Zuordnen ({count} Objekte)": "Attribuer ({count} objets)",
+  "Aufheben": "Effacer"
 }

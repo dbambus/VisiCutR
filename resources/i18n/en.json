@@ -1126,5 +1126,11 @@
   "Seite {page} importieren": "Import page {page}",
   "Seite {page}": "Page {page}",
   "keine Vorschau": "no preview",
-  "Import abgebrochen": "Import cancelled"
+  "Import abgebrochen": "Import cancelled",
+  "{count} gewählt:": "{count} selected:",
+  "Zuordnen": "Assign",
+  "Auswahl aufheben (Esc)": "Clear selection (Esc)",
+  "Mehrere Objekte wählen: ⌘/Strg- oder Shift-Klick, in der Liste oder auf der Arbeitsfläche.": "Select several objects: ⌘/Ctrl- or Shift-click, in the list or on the workspace.",
+  "Zuordnen ({count} Objekte)": "Assign ({count} objects)",
+  "Aufheben": "Clear"
 }

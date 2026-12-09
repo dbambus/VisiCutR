@@ -3562,6 +3562,12 @@ impl VisiCutR {
         {
             return;
         }
+        // Esc hebt die Objektauswahl („Einzeln“) auf.
+        if !self.jobs.selected_objects().is_empty()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.jobs.clear_object_selection();
+        }
         // Widerrufen, Wiederholen, Löschen und Duplizieren nur ohne aktives Eingabefeld,
         // damit diese Tasten dort weiter Text bearbeiten.
         let mut pasted = None;
@@ -4809,17 +4815,38 @@ impl VisiCutR {
             3.0,
         ));
         self.hovered_object(ui, painter, view);
+        // In „Einzeln“ wählt ein Klick das Objekt unter der Maus (⌘/Strg
+        // oder Shift: hinzufügen/entfernen), Ziehen verschiebt weiter das Motiv.
+        let objects_mode =
+            jobs_ui::assignment_mode(&self.project) == jobs_ui::AssignmentMode::Objects;
+        let object = self.jobs.canvas_hover.filter(|_| objects_mode);
+        let cursor = if object.is_some() {
+            egui::CursorIcon::PointingHand
+        } else {
+            egui::CursorIcon::Grab
+        };
         let response = ui
             .interact(
                 motif.intersect(view.rect),
                 ui.id().with("motif"),
                 Sense::click_and_drag(),
             )
-            .on_hover_cursor(egui::CursorIcon::Grab);
+            .on_hover_cursor(cursor);
+        if response.secondary_clicked()
+            && let Some(i) = object
+        {
+            self.jobs.context_object(i);
+        }
         self.motif_menu(&response, clicked);
+        if objects_mode && response.clicked() {
+            let toggle = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            self.jobs.click_object(object, toggle);
+        }
         // Liegt unter dem gewählten Teil ein anderes, wählt ein Klick
-        // dieses; sonst wäre es nicht mehr erreichbar.
+        // dieses; sonst wäre es nicht mehr erreichbar. Ein getroffenes Objekt
+        // des gewählten Teils geht vor.
         if response.clicked()
+            && object.is_none()
             && let Some(pos) = response.interact_pointer_pos()
             && let Some((index, _)) = others.iter().rev().find(|(_, r)| r.contains(pos))
         {
@@ -4927,9 +4954,57 @@ impl VisiCutR {
         select
     }
 
+    /// Umrisse aller Objekte für Trefferprüfung und Auswahl; werden im
+    /// Hintergrund berechnet, `true` sobald sie zu `key` vorliegen.
+    fn object_outlines_ready(&mut self, ui: &egui::Ui, key: u64) -> bool {
+        if self
+            .canvas
+            .all_outlines
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key)
+        {
+            return true;
+        }
+        let pending = self
+            .canvas
+            .outlines_pending
+            .as_ref()
+            .filter(|(k, _)| *k == key);
+        match pending.map(|(_, receiver)| receiver.try_recv()) {
+            Some(Ok(outlines)) => {
+                self.canvas.all_outlines = Some((key, outlines));
+                self.canvas.outlines_pending = None;
+                true
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+                false
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.canvas.all_outlines = Some((key, Vec::new()));
+                self.canvas.outlines_pending = None;
+                true
+            }
+            None => {
+                let project = self.project.clone();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let repaint = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let outlines =
+                        visicut_core::geometry::object_outlines(&project).unwrap_or_default();
+                    let _ = sender.send(outlines);
+                    repaint.request_repaint();
+                });
+                self.canvas.outlines_pending = Some((key, receiver));
+                false
+            }
+        }
+    }
+
     /// In „Einzeln“: Objekt unter der Maus auf der Arbeitsfläche finden
-    /// (seine Zeile in der Liste gilt als ausgewählt) und das Objekt unter
-    /// der Maus (Liste oder Arbeitsfläche) gelb umranden.
+    /// (seine Zeile in der Liste gilt als ausgewählt), die gewählten Objekte
+    /// und das Objekt unter der Maus (Liste oder Arbeitsfläche) gelb umranden.
     fn hovered_object(&mut self, ui: &egui::Ui, painter: &egui::Painter, view: BedView) {
         use std::hash::{Hash, Hasher};
         let BedView { rect: bed, scale } = view;
@@ -4943,58 +5018,49 @@ impl VisiCutR {
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
             .filter(|p| bed.contains(*p) && ui.rect_contains_pointer(bed));
+        let wanted =
+            objects_mode && (pointer.is_some() || !self.jobs.selected_objects().is_empty());
+        let ready = wanted && self.object_outlines_ready(ui, key);
+        let origin = [self.project.x_mm as f64, self.project.y_mm as f64];
+        let to_screen = |contour: &visicut_core::geometry::Contour| -> Vec<Pos2> {
+            contour
+                .iter()
+                .map(|p| {
+                    bed.min
+                        + Vec2::new((origin[0] + p[0]) as f32, (origin[1] + p[1]) as f32) * scale
+                })
+                .collect()
+        };
         self.jobs.canvas_hover = match pointer {
-            Some(pos) if objects_mode && self.canvas.handle_drag.is_none() => {
-                let current = self
-                    .canvas
-                    .all_outlines
-                    .as_ref()
-                    .is_some_and(|(k, _)| *k == key);
-                if !current {
-                    let pending = self
-                        .canvas
-                        .outlines_pending
-                        .as_ref()
-                        .filter(|(k, _)| *k == key);
-                    match pending.map(|(_, receiver)| receiver.try_recv()) {
-                        Some(Ok(outlines)) => {
-                            self.canvas.all_outlines = Some((key, outlines));
-                            self.canvas.outlines_pending = None;
-                        }
-                        Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(100));
-                        }
-                        Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                            self.canvas.all_outlines = Some((key, Vec::new()));
-                            self.canvas.outlines_pending = None;
-                        }
-                        None => {
-                            let project = self.project.clone();
-                            let (sender, receiver) = std::sync::mpsc::channel();
-                            let repaint = ui.ctx().clone();
-                            std::thread::spawn(move || {
-                                let outlines = visicut_core::geometry::object_outlines(&project)
-                                    .unwrap_or_default();
-                                let _ = sender.send(outlines);
-                                repaint.request_repaint();
-                            });
-                            self.canvas.outlines_pending = Some((key, receiver));
-                        }
-                    }
-                }
+            Some(pos) if ready && self.canvas.handle_drag.is_none() => {
                 let [x, y] = view.to_mm(pos);
                 let mm = [
                     f64::from(x - self.project.x_mm),
                     f64::from(y - self.project.y_mm),
                 ];
-                let ready = self.canvas.all_outlines.as_ref().filter(|(k, _)| *k == key);
-                ready.and_then(|(_, outlines)| {
+                self.canvas.all_outlines.as_ref().and_then(|(_, outlines)| {
                     visicut_core::geometry::object_at(outlines, mm, f64::from(4.0 / scale))
                 })
             }
             _ => None,
         };
+        // Gewählte Objekte: gelb mit dunkler Mitte, wie das Objekt unter der
+        // Maus, aber schmaler.
+        if ready && let Some((_, outlines)) = &self.canvas.all_outlines {
+            for &index in self.jobs.selected_objects() {
+                for contour in outlines.get(index).into_iter().flatten() {
+                    let points = to_screen(contour);
+                    painter.add(egui::Shape::line(
+                        points.clone(),
+                        Stroke::new(3.0, Color32::from_rgb(255, 204, 0)),
+                    ));
+                    painter.add(egui::Shape::line(
+                        points,
+                        Stroke::new(1.0, Color32::from_black_alpha(200)),
+                    ));
+                }
+            }
+        }
         // Gelb: keine Bearbeitungsfarbe.
         let Some(index) = self.jobs.hovered_object.take().or(self.jobs.canvas_hover) else {
             return;
@@ -5010,16 +5076,8 @@ impl VisiCutR {
             self.canvas.hover_outline = Some((key, index, outline));
         }
         if let Some((_, _, outline)) = &self.canvas.hover_outline {
-            let origin = [self.project.x_mm as f64, self.project.y_mm as f64];
             for contour in outline {
-                let points: Vec<Pos2> = contour
-                    .iter()
-                    .map(|p| {
-                        bed.min
-                            + Vec2::new((origin[0] + p[0]) as f32, (origin[1] + p[1]) as f32)
-                                * scale
-                    })
-                    .collect();
+                let points = to_screen(contour);
                 painter.add(egui::Shape::line(
                     points.clone(),
                     Stroke::new(4.0, Color32::from_rgb(255, 204, 0)),
@@ -5038,7 +5096,48 @@ impl VisiCutR {
         let text = self.project.part_text.clone();
         let copied = self.copied.is_some();
         let mut edit_text = false;
+        let objects_mode =
+            jobs_ui::assignment_mode(&self.project) == jobs_ui::AssignmentMode::Objects;
+        let selected = if objects_mode {
+            self.jobs.selected_objects().to_vec()
+        } else {
+            Vec::new()
+        };
+        let mut assign = None;
         response.context_menu(|ui| {
+            // „Einzeln“: gewählte Objekte zuordnen; die gemeinsame Zuordnung
+            // ist markiert.
+            if !selected.is_empty() {
+                let current: Vec<_> = selected
+                    .iter()
+                    .map(|o| jobs_ui::assignment(&self.project, *o))
+                    .collect();
+                let common = current
+                    .iter()
+                    .all(|c| *c == current[0])
+                    .then_some(current[0]);
+                ui.label(
+                    egui::RichText::new(tr!("Zuordnen ({count} Objekte)", count = selected.len()))
+                        .weak(),
+                );
+                let options = Operation::ALL.map(Some);
+                for candidate in options.into_iter().chain([None]) {
+                    if ui
+                        .add_enabled(
+                            editable,
+                            egui::Button::selectable(
+                                common == Some(candidate),
+                                jobs_ui::assignment_title(candidate),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        assign = Some(candidate);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+            }
             if text.is_some() {
                 edit_text = ui
                     .add_enabled(editable, egui::Button::new(tr("Text bearbeiten …")))
@@ -5081,6 +5180,10 @@ impl VisiCutR {
                 ui.separator();
             }
         });
+        if let Some(operation) = assign {
+            self.jobs.assign_selected(&mut self.project, operation);
+            self.file.dirty = true;
+        }
         if edit_text && let Some(text) = &text {
             self.compose.edit_text(text, self.project.active_part);
         }

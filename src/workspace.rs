@@ -418,6 +418,32 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_clipped_to_its_page_moves_to_the_origin() {
+        // Like page 2 of a PDF whose caption lies beside the page: imported
+        // with „Nur Zeichenfläche“, the caption is clipped away. It still
+        // counted when moving, so the page stopped ~100 mm from the origin.
+        let page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm" viewBox="0 0 210 297"><rect x="10" y="10" width="20" height="10"/><path d="M -100 320 H 300 V 330 H -100 Z"/></svg>"#;
+        let svg = visicut_core::svg_import::frame_drawing(page.into(), false);
+        assert_ne!(svg, page, "the caption beside the page is clipped");
+        let mut p = Project {
+            svg,
+            x_mm: 100.0,
+            y_mm: 80.0,
+            width_mm: 210.0,
+            height_mm: 297.0,
+            ..motif()
+        };
+        assert!(nudge(&mut p, -10_000.0, -10_000.0));
+        // usvg measures in px (96 DPI), hence the tolerance.
+        assert!(
+            (p.x_mm + 10.0).abs() < 1e-3 && (p.y_mm + 10.0).abs() < 1e-3,
+            "{} {}",
+            p.x_mm,
+            p.y_mm
+        );
+    }
+
+    #[test]
     fn export_plan_reports_existing_files_and_writes_atomically() {
         let folder =
             std::env::temp_dir().join(format!("visicut-export-test-{}", std::process::id()));

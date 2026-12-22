@@ -1487,7 +1487,7 @@ fn operation_color(operation: Operation) -> [u8; 3] {
         Operation::Cut => [220, 52, 52],
         Operation::Engrave => [35, 113, 210],
         Operation::Engrave3d => [222, 140, 30],
-        Operation::Mark => [142, 68, 210],
+        Operation::Mark => [20, 130, 60],
     }
 }
 

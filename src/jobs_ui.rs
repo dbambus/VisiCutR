@@ -1,5 +1,6 @@
 //! Materials, processing steps, object assignment, rules and engraving
 //! options for the egui interface.
+use crate::object_bar::{Icon, list_button};
 use eframe::egui;
 use visicut_core::{
     device,
@@ -874,6 +875,24 @@ fn color_legend(ui: &mut egui::Ui) {
         });
 }
 
+/// Erklärung der Zuordnung „Regeln“ hinter dem „?“.
+fn rules_help(ui: &mut egui::Ui) {
+    crate::form::caption(
+        ui,
+        tr("\
+            Regeln ordnen Objekte nach Merkmalen zu, z. B. nach Strichfarbe \
+         (Vorlage „Farben“):"),
+    );
+    color_legend(ui);
+    crate::form::caption(
+        ui,
+        tr("\
+            Bedingungen (Farbe, Linienstärke, Ebene, Typ, ID) in den Schritten \
+         anpassen; „Rest“ erfasst alle übrigen Objekte. Vorlage, Ignorierregeln \
+         und Farbtoleranz: Einstellungen → Job."),
+    );
+}
+
 fn swatch(ui: &mut egui::Ui, color: Option<egui::Color32>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
     if let Some(color) = color {
@@ -1064,31 +1083,67 @@ fn raster_options(
 
 /// Orange markiert, wenn der Wert vom Materialprofil abweicht; ⟳ links vom
 /// Feld setzt ihn zurück.
-fn profiled(
+/// Wertfeld mit Beschriftung darüber, so breit wie die Spalte. Weicht der
+/// Wert vom Materialprofil ab, sind Beschriftung und Kreispfeil orange.
+fn value_field<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    profile: Option<f32>,
+    (label, hover): (&str, &str),
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    unit: &str,
+    profile: Option<N>,
 ) -> bool {
-    let deviates = profile.is_some_and(|p| (p - *value).abs() > 1e-4);
+    let deviating = profile.filter(|p| (p.to_f64() - value.to_f64()).abs() > 1e-4);
     let mut changed = false;
-    let text = if deviates {
-        egui::RichText::new(label).color(PROFILE)
-    } else {
-        egui::RichText::new(label)
-    };
-    crate::form::row(ui, text, |ui| {
-        changed |= crate::form::unit_value(ui, value, range, "%", 110.0).changed();
-        if let Some(p) = profile.filter(|_| deviates)
-            && ui
-                .add(egui::Button::new(egui::RichText::new("⟳").color(PROFILE)).frame(false))
-                .on_hover_text(tr!("Auf den Profilwert {value} % zurücksetzen", value = p))
-                .clicked()
-        {
-            *value = p;
-            changed = true;
-        }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let width = ui.available_width();
+        // Feste Höhe: der Kreispfeil darf das Feld nicht verschieben.
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                if let Some(p) = deviating
+                    && ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("⟳").color(PROFILE)).frame(false),
+                        )
+                        .on_hover_text(tr!(
+                            "Auf den Profilwert {value} % zurücksetzen",
+                            value = p.to_f64() as f32
+                        ))
+                        .clicked()
+                {
+                    *value = p;
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text =
+                        egui::RichText::new(label)
+                            .size(12.5)
+                            .color(if deviating.is_some() {
+                                PROFILE
+                            } else {
+                                egui::Color32::from_gray(75)
+                            });
+                    ui.add(egui::Label::new(text).truncate())
+                        .on_hover_text(hover);
+                });
+            },
+        );
+        ui.scope(|ui| {
+            // Die Werte sind das Wichtigste der Karte: größer und fett.
+            let style = ui.style_mut();
+            let text = style.drag_value_text_style.clone();
+            style.text_styles.insert(text, crate::form::bold(15.0));
+            // Sonst ist die Schrift höher als das Feld und rutscht nach unten.
+            style.spacing.button_padding.y = 0.0;
+            changed |= crate::form::unit_value(ui, value, range, unit, width).changed();
+        });
     });
     changed
 }
@@ -1103,23 +1158,32 @@ fn parameters(
     passes: &mut u32,
     profile: Option<&MaterialProfile>,
 ) -> bool {
-    crate::form::group(ui, tr("Leistung & Tempo"));
-    let mut changed = profiled(
-        ui,
-        tr("Leistung"),
-        power,
-        0.0..=100.0,
-        profile.map(|p| p.power_percent),
-    );
-    changed |= profiled(
-        ui,
-        tr("Geschwindigkeit"),
-        speed,
-        0.1..=100.0,
-        profile.map(|p| p.speed_percent),
-    );
-    crate::form::row(ui, tr("Durchgänge"), |ui| {
-        changed |= crate::form::unit_value(ui, passes, 1..=100, "", 110.0).changed();
+    let mut changed = false;
+    ui.columns(3, |columns| {
+        changed |= value_field(
+            &mut columns[0],
+            (tr("Leistung"), tr("Leistung")),
+            power,
+            0.0..=100.0,
+            "%",
+            profile.map(|p| p.power_percent),
+        );
+        changed |= value_field(
+            &mut columns[1],
+            (tr("Tempo"), tr("Geschwindigkeit")),
+            speed,
+            0.1..=100.0,
+            "%",
+            profile.map(|p| p.speed_percent),
+        );
+        changed |= value_field(
+            &mut columns[2],
+            (tr("Durchgänge"), tr("Durchgänge")),
+            passes,
+            1..=100,
+            "",
+            None,
+        );
     });
     if let Some(p) = profile.filter(|p| !p.additional.is_empty()) {
         crate::form::caption(
@@ -1577,52 +1641,53 @@ struct StepEdits {
     change: Option<(usize, Operation)>,
 }
 
-/// Kopfzeile des Schritts `index`: Bearbeitung und Anzahl der Objekte, bei
-/// Regeln mit Menü zum Umschalten, „Entfernen“ und „Einfügen“.
-fn step_header(
-    ui: &mut egui::Ui,
-    index: usize,
-    step: &JobStep,
-    objects: usize,
-    edits: &mut StepEdits,
-) {
-    let rule = is_rule(step);
-    ui.horizontal(|ui| {
-        let title = egui::RichText::new(operation_title(step.operation))
-            .strong()
-            .color(crate::preview_ui::operation_color(step.operation));
-        if rule {
-            // Bearbeitung umschaltbar; Bedingungen bleiben erhalten.
-            ui.menu_button(title, |ui| {
+fn object_count(count: usize) -> String {
+    if count == 1 {
+        tr("1 Objekt").to_owned()
+    } else {
+        tr!("{count} Objekte", count = count)
+    }
+}
+
+/// Symbol des Verfahrens im Kopf seiner Karte.
+fn operation_icon(operation: Operation) -> Icon {
+    match operation {
+        Operation::Cut => Icon::Cut,
+        Operation::Engrave => Icon::Engrave,
+        Operation::Engrave3d => Icon::Engrave3d,
+        Operation::Mark => Icon::Mark,
+    }
+}
+
+/// Bearbeitung eines Regel-Schritts umschalten; die Bedingungen bleiben.
+fn step_operation(ui: &mut egui::Ui, index: usize, step: &JobStep, edits: &mut StepEdits) {
+    crate::form::row(ui, tr("Bearbeitung"), |ui| {
+        crate::form::Dropdown::from_id_salt(("step-operation", index))
+            .selected_text(operation_title(step.operation))
+            .show_ui(ui, |ui| {
                 for operation in Operation::ALL {
-                    if ui.button(operation_title(operation)).clicked() {
+                    if ui
+                        .selectable_label(step.operation == operation, operation_title(operation))
+                        .clicked()
+                    {
                         edits.change = Some((index, operation));
                     }
                 }
             })
             .response
             .on_hover_text(tr("Bearbeitung ändern"));
-        } else {
-            ui.label(title);
+    });
+}
+
+/// „Einfügen“ und „Entfernen“ eines Regel-Schritts, rechtsbündig.
+fn step_buttons(ui: &mut egui::Ui, index: usize, edits: &mut StepEdits) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        if list_button(ui, Icon::Delete, true, tr("Schritt entfernen")) {
+            edits.remove = Some(index);
         }
-        ui.weak(tr!("{count} Objekte", count = objects));
-        if rule {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new("🗑").frame(false))
-                    .on_hover_text(tr("Schritt entfernen"))
-                    .clicked()
-                {
-                    edits.remove = Some(index);
-                }
-                if ui
-                    .add(egui::Button::new("➕").frame(false))
-                    .on_hover_text(tr("Schritt mit gleicher Bearbeitung darunter einfügen"))
-                    .clicked()
-                {
-                    edits.insert_after = Some(index);
-                }
-            });
+        let hover = tr("Schritt mit gleicher Bearbeitung darunter einfügen");
+        if list_button(ui, Icon::Plus, true, hover) {
+            edits.insert_after = Some(index);
         }
     });
 }
@@ -1725,6 +1790,8 @@ pub struct JobUi {
     selection_anchor: Option<usize>,
     /// Own mapping templates and the default for new projects.
     templates: Templates,
+    /// Schritt, dessen Karte aufgeklappt ist.
+    open_step: Option<usize>,
     /// Name field of „Als Vorlage sichern“.
     template_name: String,
     /// Own template being renamed: old name and the edited one.
@@ -1774,6 +1841,7 @@ impl JobUi {
             selected_objects: Vec::new(),
             selection_anchor: None,
             templates,
+            open_step: None,
             template_name: String::new(),
             renaming: None,
             template_status: None,
@@ -1930,7 +1998,13 @@ impl JobUi {
             // Andere Objekte: die alte Auswahl passt nicht mehr.
             self.clear_object_selection();
         }
-        crate::form::section(ui, tr("Objektzuordnung"), |ui| {
+        let rules = assignment_mode(project) == AssignmentMode::Rules;
+        let help = |ui: &mut egui::Ui| {
+            if rules {
+                crate::form::help(ui, rules_help);
+            }
+        };
+        crate::form::section_with(ui, tr("Objektzuordnung"), help, |ui| {
             if project.part_count() > 1 {
                 crate::form::caption(
                     ui,
@@ -1955,24 +2029,8 @@ impl JobUi {
             }
             // A click above may have changed the mode.
             match assignment_mode(project) {
-                AssignmentMode::Whole => {}
+                AssignmentMode::Whole | AssignmentMode::Rules => {}
                 AssignmentMode::Objects => self.objects(ui, project, dirty),
-                AssignmentMode::Rules => {
-                    crate::form::caption(
-                        ui,
-                        tr("\
-                            Regeln ordnen Objekte nach Merkmalen zu, z. B. nach Strichfarbe \
-                         (Vorlage „Farben“):"),
-                    );
-                    color_legend(ui);
-                    crate::form::caption(
-                        ui,
-                        tr("\
-                            Bedingungen (Farbe, Linienstärke, Ebene, Typ, ID) in den Schritten \
-                         anpassen; „Rest“ erfasst alle übrigen Objekte. Vorlage, Ignorierregeln \
-                         und Farbtoleranz: Einstellungen → Job."),
-                    );
-                }
             }
         });
         match assignment_mode(project) {
@@ -2388,34 +2446,82 @@ impl JobUi {
             let offered = offers_profile(project, profile.as_ref(), &candidate, false);
             let (material, thickness) = (project.material.clone(), project.thickness_mm);
             let step = &mut project.steps[i];
-            crate::form::section(ui, &tr!("Schritt {number}", number = i + 1), |ui| {
-                step_header(ui, i, step, objects, &mut edits);
-                if is_rule(step) {
-                    *dirty |= step_conditions(ui, i, step, &self.document);
-                }
-                if step.operation == Operation::Mark && step.power_percent == 0.0 {
-                    crate::form::caption(
+            let open = self.open_step == Some(i);
+            let title = format!("{}. {}", i + 1, operation_title(step.operation));
+            let status = self.profile_status.as_ref();
+            let mut toggled = false;
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 10,
+                    right: 10,
+                    top: 8,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    toggled = crate::form::color_card(
                         ui,
-                        tr("Zum Markieren zuerst eine eigene Leistung einstellen."),
+                        crate::preview_ui::operation_color(step.operation),
+                        operation_icon(step.operation),
+                        &title,
+                        &object_count(objects),
+                        open,
+                        |ui| {
+                            // Immer sichtbar: Werte, Hinweise dazu und das Sichern.
+                            let mut changed = parameters(
+                                ui,
+                                &mut step.power_percent,
+                                &mut step.speed_percent,
+                                &mut step.passes,
+                                profile.as_ref(),
+                            );
+                            if step.operation == Operation::Mark && step.power_percent == 0.0 {
+                                crate::form::caption(
+                                    ui,
+                                    tr("Zum Markieren zuerst eine eigene Leistung einstellen."),
+                                );
+                            }
+                            if !open && !step.additional.is_empty() {
+                                crate::form::caption(
+                                    ui,
+                                    tr!(
+                                        "{count} Parametersätze",
+                                        count = step.additional.len() + 1
+                                    ),
+                                );
+                            }
+                            if offered && store_button_for(ui, &material, thickness, step.operation)
+                            {
+                                store = Some((i, candidate));
+                            }
+                            show_profile_status(ui, status, Some(i));
+                            if open {
+                                ui.add_space(4.0);
+                                if is_rule(step) {
+                                    step_operation(ui, i, step, &mut edits);
+                                    *dirty |= step_conditions(ui, i, step, &self.document);
+                                }
+                                *dirty |= step_options(ui, i, step);
+                                changed |= additional_parameter_sets(ui, step);
+                                if is_rule(step) {
+                                    step_buttons(ui, i, &mut edits);
+                                }
+                            }
+                            if changed && store.is_none() {
+                                clear_status |= status.is_some_and(|s| s.0 == Some(i));
+                            }
+                            *dirty |= changed;
+                        },
                     );
-                }
-                let mut changed = parameters(
-                    ui,
-                    &mut step.power_percent,
-                    &mut step.speed_percent,
-                    &mut step.passes,
-                    profile.as_ref(),
-                );
-                changed |= additional_parameter_sets(ui, step);
-                if offered && store_button_for(ui, &material, thickness, step.operation) {
-                    store = Some((i, candidate));
-                } else if changed {
-                    clear_status |= self.profile_status.as_ref().is_some_and(|s| s.0 == Some(i));
-                }
-                show_profile_status(ui, self.profile_status.as_ref(), Some(i));
-                *dirty |= changed;
-                *dirty |= step_options(ui, i, step);
-            });
+                });
+            if toggled {
+                self.open_step = (!open).then_some(i);
+            }
+        }
+        // Ein eingefügter Schritt braucht als Erstes Bedingungen.
+        if let Some(i) = edits.insert_after {
+            self.open_step = Some(i + 1);
+        } else if edits.remove.is_some() {
+            self.open_step = None;
         }
         if let Some((i, candidate)) = store {
             let result = self.store_profile(project, candidate, false);

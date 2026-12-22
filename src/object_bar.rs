@@ -33,6 +33,11 @@ pub enum Icon {
     /// Listen: Eintrag hinzufügen bzw. entfernen.
     Plus,
     Minus,
+    /// Verfahren in den Karten der Schritte.
+    Engrave,
+    Engrave3d,
+    Mark,
+    Cut,
 }
 
 const SIZE: f32 = 34.0;
@@ -229,6 +234,41 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
         }
         Icon::Minus => pen.path(&[(-7.0, 0.0), (7.0, 0.0)]),
         Icon::Delete => delete(pen),
+        Icon::Engrave => {
+            for (y, end) in [(-7.0, 9.0), (-2.5, 9.0), (2.0, 9.0), (6.5, 2.0)] {
+                pen.path(&[(-9.0, y), (end, y)]);
+            }
+        }
+        // Relief: Stufen verschiedener Tiefe.
+        Icon::Engrave3d => pen.closed_path(&[
+            (-9.0, 8.0),
+            (-9.0, 2.0),
+            (-3.0, 2.0),
+            (-3.0, -3.0),
+            (3.0, -3.0),
+            (3.0, -8.0),
+            (9.0, -8.0),
+            (9.0, 8.0),
+        ]),
+        // Stift über einer Linie.
+        Icon::Mark => {
+            pen.closed_path(&[
+                (-8.0, 5.0),
+                (-7.0, 1.0),
+                (4.0, -10.0),
+                (7.5, -6.5),
+                (-4.0, 4.5),
+            ]);
+            pen.path(&[(-8.0, 9.0), (9.0, 9.0)]);
+        }
+        // Schere.
+        Icon::Cut => {
+            for side in [-1.0, 1.0] {
+                pen.painter
+                    .circle_stroke(pen.p(-6.0, 5.5 * side), 3.2 * pen.scale, pen.line());
+                pen.path(&[(-3.3, 3.8 * side), (9.0, -6.5 * side)]);
+            }
+        }
     }
 }
 

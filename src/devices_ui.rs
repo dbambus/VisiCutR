@@ -36,9 +36,6 @@ pub const BED_MM: [f32; 2] = [1000.0, 600.0];
 /// Rechner beschäftigen.
 const STREAM_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Pause zwischen zwei Kamerabildern, wenn man die Aktualisierung einschaltet.
-const AUTO_REFRESH_MS: u32 = 1000;
-
 fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Pending<T> {
@@ -1210,7 +1207,11 @@ fn camera_refresh(ui: &mut egui::Ui, refresh_ms: &mut u32) {
         .on_hover_text(camera_refresh_help())
         .changed()
     {
-        *refresh_ms = if automatic { AUTO_REFRESH_MS } else { 0 };
+        *refresh_ms = if automatic {
+            device::AUTO_CAMERA_REFRESH_MS
+        } else {
+            0
+        };
     }
     if automatic {
         ui.add(

@@ -56,8 +56,9 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   aktualisieren** (VisiCut „Zeiten (ms) Kamera“) holt bei eingeblendetem Bild
   nach jeder Pause (mindestens 50 ms) ein neues; ausgeschaltet lädt es nur
   beim Einblenden und mit ⟳ bzw. ⇧⌘K. Nach Fehlern geht es mit wachsendem
-  Abstand ab 10 s weiter. VisiCut-Geräte mit Zeiten 0 (dort 50 ms) bleiben
-  hier beim Einzelbild.
+  Abstand ab 10 s weiter. Neue Geräte, auch aus VisiCut mit Zeiten 0
+  (dort 50 ms), aktualisieren alle 1000 ms; bereits eingerichtete behalten
+  ihre Einstellung.
 - **Stream**: Liefert die Kamera-URL einen MJPEG-Stream (bei mjpg-streamer
   `?action=stream` statt `?action=snapshot`), läuft das Bild von selbst.
   VisiCutR entzerrt immer nur das neueste Bild, höchstens 10 je Sekunde. Die

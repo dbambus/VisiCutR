@@ -218,21 +218,18 @@ pub fn set_mode(
     }
 }
 
-/// Objects no rule selects and no ignore rule excludes: they are not lasered.
-fn unmatched(project: &Project) -> usize {
-    if assignment_mode(project) != AssignmentMode::Rules || project.steps.iter().any(|s| s.rest) {
-        return 0;
+/// Ergänzt einen Schritt, der alles schneidet, was zu keiner Regel passt;
+/// `false`, wenn kein Schritt mehr hinzukommen darf.
+fn cut_rest(library: &Library, project: &mut Project) -> bool {
+    if project.steps.len() >= visicut_core::project::MAX_STEPS {
+        return false;
     }
-    // A step for the rest would get exactly these.
-    let mut probe = project.clone();
-    probe.steps.push(JobStep {
+    let step = JobStep {
         rest: true,
-        ..JobStep::new(Operation::Cut)
-    });
-    mapping::resolve(&probe)
-        .ok()
-        .and_then(|mut s| s.pop())
-        .map_or(0, |rest| rest.len())
+        ..default_step(library, project, Operation::Cut)
+    };
+    project.steps.push(step);
+    true
 }
 
 /// The operation an object is assigned to in the individual mode.
@@ -1014,7 +1011,7 @@ impl Document {
                 ),
                 mapping::resolve(project).map_err(String::from),
             ));
-            self.unmatched = unmatched(project);
+            self.unmatched = mapping::unmatched(project).len();
         }
         self.resolved.as_ref().expect("eben berechnet").1.clone()
     }
@@ -2467,7 +2464,7 @@ impl JobUi {
     }
 
     fn steps(&mut self, ui: &mut egui::Ui, project: &mut Project, dirty: &mut bool) {
-        let selections = self.document.selections(project);
+        let mut selections = self.document.selections(project);
         if let Err(e) = &selections {
             ui.colored_label(WARNING, e);
         }
@@ -2475,17 +2472,20 @@ impl JobUi {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(14, 0))
                 .show(ui, |ui| {
-                    let text = if self.document.unmatched == 1 {
-                        tr("⚠ 1 Objekt passt zu keiner Regel und wird nicht gelasert.").to_owned()
-                    } else {
-                        tr!(
-                            "⚠ {count} Objekte passen zu keiner Regel und werden nicht gelasert.",
-                            count = self.document.unmatched
-                        )
-                    };
-                    ui.colored_label(WARNING, text).on_hover_text(tr(
+                    let hint = mapping::unmatched_hint(self.document.unmatched);
+                    ui.colored_label(WARNING, format!("⚠ {hint}")).on_hover_text(tr(
                         "Bedingungen anpassen, in einem Schritt „Rest: alle übrigen Objekte“ wählen oder auf „Gesamt“ umschalten.",
                     ));
+                    if ui
+                        .button(tr("Rest schneiden"))
+                        .on_hover_text(tr(
+                            "Fügt einen Schritt hinzu, der alle übrigen Objekte schneidet",
+                        ))
+                        .clicked()
+                    {
+                        *dirty |= cut_rest(self.active(), project);
+                        selections = self.document.selections(project);
+                    }
                 });
         }
         let mut edits = StepEdits::default();
@@ -2508,6 +2508,8 @@ impl JobUi {
             let (material, thickness) = (project.material.clone(), project.thickness_mm);
             let step = &mut project.steps[i];
             let open = self.open_step == Some(i);
+            // Ohne Objekte läuft der Schritt nicht: nur ein blasser Kopf.
+            let idle = objects == 0 && selections.is_ok();
             let title = format!("{}. {}", i + 1, operation_title(step.operation));
             let status = self.profile_status.as_ref();
             let mut toggled = false;
@@ -2515,7 +2517,7 @@ impl JobUi {
                 .inner_margin(egui::Margin {
                     left: 10,
                     right: 10,
-                    top: 8,
+                    top: 6,
                     bottom: 0,
                 })
                 .show(ui, |ui| {
@@ -2523,9 +2525,9 @@ impl JobUi {
                         ui,
                         crate::preview_ui::operation_color(step.operation),
                         operation_icon(step.operation),
-                        &title,
-                        &object_count(objects),
+                        (&title, &object_count(objects)),
                         open,
+                        idle,
                         |ui| {
                             // Immer sichtbar: Werte, Hinweise dazu und das Sichern.
                             let mut changed = parameters(
@@ -3328,11 +3330,11 @@ mod tests {
             <path d="M0 0H5" stroke="#ff0000"/><path d="M0 1H5" stroke="#000000"/>
             <path d="M0 2H5" stroke="#000000"/><path d="M0 3H5" stroke="#ff00ff"/></svg>"##
             .into();
-        assert_eq!(unmatched(&p), 0);
+        assert_eq!(mapping::unmatched(&p).len(), 0);
         let mut ui = JobUi::bundled();
         ui.start_with_rules(&mut p);
         assert_eq!(assignment_mode(&p), AssignmentMode::Rules);
-        assert_eq!(unmatched(&p), 3);
+        assert_eq!(mapping::unmatched(&p).len(), 3);
         ui.document.refresh(&p.svg);
         ui.document.selections(&p).unwrap();
         assert_eq!(ui.document.unmatched, 3);
@@ -3342,10 +3344,13 @@ mod tests {
             compare: false,
             inverted: false,
         }]];
-        assert_eq!(unmatched(&p), 2);
-        p.steps[2].filters = None;
-        p.steps[2].rest = true;
-        assert_eq!(unmatched(&p), 0);
+        assert_eq!(mapping::unmatched(&p).len(), 2);
+        // „Rest schneiden“: Werte aus dem Profil, danach bleibt nichts übrig.
+        assert!(cut_rest(ui.active(), &mut p));
+        let rest = p.steps.last().unwrap();
+        assert!(rest.rest && rest.operation == Operation::Cut);
+        assert_eq!(mapping::resolve(&p).unwrap()[3], [1, 2]);
+        assert_eq!(mapping::unmatched(&p).len(), 0);
         // An assignment from the file or the user stays.
         let steps = p.steps.clone();
         ui.start_with_rules(&mut p);

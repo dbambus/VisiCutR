@@ -3370,14 +3370,8 @@ impl VisiCutR {
                                 }
                             }
                         });
-                    // Hostname und Port stehen in den Einstellungen, hier nur das Bett.
-                    form::caption(
-                        ui,
-                        format!(
-                            "{} × {} mm",
-                            self.project.bed_width_mm, self.project.bed_height_mm
-                        ),
-                    );
+                    // Das Bett steht im Titel der Arbeitsfläche, Hostname und
+                    // Port in den Einstellungen.
                 });
                 // Rotationseinheit direkt unter dem Gerät, ohne eigenen Bereich.
                 if self.devices.device().rotary_axis {
@@ -4226,6 +4220,7 @@ impl VisiCutR {
             &p.steps,
             p.operation,
             &p.ignore_filters,
+            p.similar_colors,
             &p.parts,
             p.active_part,
             p.width_mm,
@@ -4968,8 +4963,11 @@ impl VisiCutR {
     /// Schild mit der Größe des gewählten Teils, immer sichtbar; ein Klick
     /// öffnet „Position und Größe“.
     fn size_label(&self, ui: &egui::Ui, view: BedView) {
-        // Beim Drehen steht der Winkel am Anfasser.
-        if matches!(self.canvas.handle_drag, Some(HandleDrag::Rotate { .. })) {
+        // Beim Drehen steht der Winkel am Anfasser; der Winkelring braucht den
+        // Platz um das Motiv.
+        if self.canvas.rotating
+            || matches!(self.canvas.handle_drag, Some(HandleDrag::Rotate { .. }))
+        {
             return;
         }
         // Nach den Anfassern gelesen: beim Ziehen laufen die Werte mit.

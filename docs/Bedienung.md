@@ -78,8 +78,10 @@
    wählen. Geöffnete und hinzugefügte Dateien beginnen mit **Regeln** und der
    Standardvorlage (Rot schneiden, Blau gravieren, Grün markieren);
    VisiCut-Projekte (PLF) behalten ihre eigene Zuordnung. Objekte, die zu
-   keiner Regel passen, etwa schwarze Linien, werden nicht gelasert; ein
-   Hinweis über den Schritten nennt ihre Anzahl. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
+   keiner Regel passen, etwa schwarze Linien, werden nicht gelasert. Die
+   Arbeitsfläche zeigt sie grau gestrichelt, ein Hinweis über den Schritten und
+   vor dem Senden nennt ihre Anzahl; **Rest schneiden** ergänzt einen Schritt,
+   der sie schneidet. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
    (blau), **3D-Gravur** (orange), **Markieren** (grün) oder **Ignorieren**
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert

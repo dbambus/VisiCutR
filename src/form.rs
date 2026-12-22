@@ -136,8 +136,8 @@ pub fn section_with<R>(
         .inner_margin(egui::Margin {
             left: 14,
             right: 14,
-            top: 8,
-            bottom: 10,
+            top: 6,
+            bottom: 8,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -272,18 +272,25 @@ fn text_on(fill: Color32) -> Color32 {
 
 /// Karte mit farbigem Kopf: Symbol, fetter Titel, rechts `note` und ein
 /// Winkel. Ein Klick auf den Kopf liefert `true`; ob die Karte offen ist
-/// (`open`), entscheidet der Aufrufer in `add`.
+/// (`open`), entscheidet der Aufrufer in `add`. `idle`: hat nichts zu tun,
+/// blass und zugeklappt nur der Kopf.
 pub fn color_card(
     ui: &mut egui::Ui,
     color: Color32,
     icon: crate::object_bar::Icon,
-    title: &str,
-    note: &str,
+    (title, note): (&str, &str),
     open: bool,
+    idle: bool,
     add: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    const HEADER_HEIGHT: f32 = 32.0;
+    const HEADER_HEIGHT: f32 = 28.0;
     const RADIUS: u8 = 7;
+    let color = if idle {
+        color.lerp_to_gamma(Color32::WHITE, 0.85)
+    } else {
+        color
+    };
+    let body = open || !idle;
     let card = egui::Frame::new()
         .stroke(Stroke::new(1.0, color))
         .corner_radius(RADIUS)
@@ -306,15 +313,19 @@ pub fn color_card(
             } else {
                 color
             };
-            let text = text_on(color);
+            let text = if idle {
+                Color32::from_gray(75)
+            } else {
+                text_on(color)
+            };
             let painter = ui.painter();
             painter.rect_filled(
                 rect,
                 CornerRadius {
                     nw: RADIUS,
                     ne: RADIUS,
-                    sw: 0,
-                    se: 0,
+                    sw: if body { 0 } else { RADIUS },
+                    se: if body { 0 } else { RADIUS },
                 },
                 fill,
             );
@@ -348,18 +359,20 @@ pub fn color_card(
                 egui::FontId::proportional(13.0),
                 text,
             );
-            egui::Frame::new()
-                .inner_margin(egui::Margin {
-                    left: 10,
-                    right: 10,
-                    top: 6,
-                    bottom: 9,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.set_width(ui.available_width());
-                    add(ui);
-                });
+            if body {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 4,
+                        bottom: 7,
+                    })
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.set_width(ui.available_width());
+                        add(ui);
+                    });
+            }
             response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
@@ -533,7 +546,7 @@ pub fn top_icon(ui: &mut egui::Ui, icon: crate::object_bar::Icon) -> egui::Respo
 pub fn panel_header(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let response = egui::Frame::new()
         .fill(HEADER)
-        .inner_margin(egui::Margin::symmetric(12, 7))
+        .inner_margin(egui::Margin::symmetric(12, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1047,8 +1060,8 @@ mod tests {
                             ui,
                             ACCENT,
                             crate::object_bar::Icon::Cut,
-                            "Schneiden",
-                            "2",
+                            ("Schneiden", "2"),
+                            false,
                             false,
                             |ui| {
                                 ui.label("Inhalt");

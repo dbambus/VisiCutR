@@ -474,6 +474,42 @@ pub(crate) fn resolve_steps(
         .collect())
 }
 
+/// Objects of the active part that no rule selects and no ignore rule
+/// excludes: they are not lasered. Empty when nothing is assigned by rules
+/// (objects left out by hand are left out on purpose).
+pub fn unmatched(project: &Project) -> Vec<usize> {
+    if project.steps.iter().any(|s| s.rest) || project.steps.iter().all(|s| s.filters.is_none()) {
+        return Vec::new();
+    }
+    // A step for the rest would get exactly these.
+    let mut steps = project.steps.clone();
+    steps.push(JobStep {
+        rest: true,
+        ..JobStep::new(Operation::Cut)
+    });
+    resolve_steps(
+        &project.svg,
+        &steps,
+        &project.ignore_filters,
+        project.similar_colors,
+    )
+    .ok()
+    .and_then(|mut selections| selections.pop())
+    .unwrap_or_default()
+}
+
+/// Hint for `count` (at least one) [`unmatched`] objects.
+pub fn unmatched_hint(count: usize) -> String {
+    if count == 1 {
+        tr("1 Objekt passt zu keiner Regel und wird nicht gelasert.").into()
+    } else {
+        tr!(
+            "{count} Objekte passen zu keiner Regel und werden nicht gelasert.",
+            count = count
+        )
+    }
+}
+
 /// Values of one attribute with the number of objects having them.
 pub type ValueCounts = Vec<(String, usize)>;
 

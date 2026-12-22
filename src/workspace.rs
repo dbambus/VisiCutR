@@ -1,11 +1,7 @@
 //! Nicht-grafische Logik der egui-Arbeitsfläche: Zoom, Raster, Lineale,
 //! Verschieben des Motivs und das Schreiben von LTT-Dateien.
 use std::path::{Path, PathBuf};
-use visicut_core::{
-    ltt::PreparedStep,
-    project::{self, Project},
-    tr,
-};
+use visicut_core::{ltt::PreparedStep, project::Project, tr};
 
 /// Zoomstufen relativ zum ganzen Bett: 50 % bis 800 % in 25-%-Schritten.
 pub const ZOOM_MIN: f32 = 0.5;
@@ -88,10 +84,9 @@ pub fn ruler_range(from_mm: f32, to_mm: f32, step_mm: f32) -> Vec<f32> {
 /// Zulässige Positionen der Seite, damit die Zeichnung auf dem Bett bleibt
 /// (wie Java darf die leere Seite darüber hinausragen); `x` bzw. `y` der
 /// Seite, `[kleinste, größte]`. Ist die Zeichnung größer als das Bett, liegt
-/// ihre linke bzw. obere Kante am Bettrand.
+/// ihre linke bzw. obere Kante am Bettrand. Ignorierte Objekte zählen nicht.
 fn limits(project: &Project) -> ([f32; 2], [f32; 2]) {
-    let [left, top, right, bottom] =
-        project::content_on_bed(&project.svg, 0.0, 0.0, project.width_mm, project.height_mm);
+    let [left, top, right, bottom] = project.content_at(0.0, 0.0);
     let range = |bed: f32, low: f32, high: f32| [-low, (bed - high).max(-low)];
     (
         range(project.bed_width_mm, left, right),
@@ -198,6 +193,46 @@ pub fn drag_rotation(center: [f32; 2], start: [f32; 2], pointer: [f32; 2], snap:
     } else {
         degrees
     }
+}
+
+/// Bahn des Griffs außerhalb der Skala des Winkelrings (Anteil am Halbmesser
+/// der Skala), wie in Bambu Studio.
+pub const RING_ORBIT: f32 = 1.15;
+/// Länge der langen Skalenstriche (Anteil am Halbmesser).
+pub const RING_TICK: f32 = 0.1;
+/// Anfang und Ende der Ankerstriche alle 45° (Anteil am Halbmesser).
+pub const RING_ANCHORS: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
+
+/// Halbmesser der Skala des Winkelrings um ein Motiv der Größe `motif`,
+/// sodass auch die Bahn des Griffs mit Rand `margin` in den sichtbaren
+/// Ausschnitt `visible` passt (alles in Bildschirmpunkten). Nahe am Rand
+/// (`room`: Abstand der Motivmitte zu ihm) wird der Ring kleiner, damit er
+/// um die Mitte liegen bleibt, aber nicht zu klein zum Greifen.
+pub fn ring_radius(motif: [f32; 2], room: f32, visible: [f32; 2], margin: f32) -> f32 {
+    let around = motif[0].hypot(motif[1]) / 2.0 + 16.0;
+    let fits = (visible[0].min(visible[1]) / 2.0 - margin) / RING_ORBIT;
+    let centred = (room - margin) / RING_ORBIT;
+    around.max(70.0).min(centred.max(60.0)).min(fits.max(40.0))
+}
+
+/// Winkel (0° oben, positiv im Uhrzeigersinn, über −180° bis 180°), auf den
+/// der Zeiger am Winkelring zeigt, und die Schrittweite dort mit den Stufen
+/// aus Bambu Studio: innen bis zum Ende der Ankerstriche 45°, sonst 5°.
+/// `snap` (Umschalt) rastet überall in 15°-Schritten ein. Andere Winkel
+/// lassen sich eintippen.
+pub fn ring_angle(center: [f32; 2], pointer: [f32; 2], radius: f32, snap: bool) -> (f32, f32) {
+    let (dx, dy) = (pointer[0] - center[0], pointer[1] - center[1]);
+    let degrees = dx.atan2(-dy).to_degrees();
+    let distance = dx.hypot(dy) / radius;
+    let step = if snap {
+        15.0
+    } else if distance <= RING_ANCHORS[1] {
+        45.0
+    } else {
+        5.0
+    };
+    let rounded = (degrees / step).round() * step;
+    (if rounded <= -180.0 { 180.0 } else { rounded }, step)
 }
 
 /// Zieldateien eines Exports in einen Ordner.
@@ -441,6 +476,67 @@ mod tests {
             p.x_mm,
             p.y_mm
         );
+    }
+
+    #[test]
+    fn ring_snaps_to_the_anchors_inside_and_to_the_scale_outside() {
+        let c = [100.0, 100.0];
+        let at = |degrees: f32, distance: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            [c[0] + sin * distance, c[1] - cos * distance]
+        };
+        // Ankerstriche, Mitte, Skala, Bahn des Griffs, weit außen.
+        assert_eq!(ring_angle(c, at(-52.0, 50.0), 100.0, false), (-45.0, 45.0));
+        assert_eq!(ring_angle(c, at(-52.0, 10.0), 100.0, false), (-45.0, 45.0));
+        assert_eq!(ring_angle(c, at(-52.0, 105.0), 100.0, false), (-50.0, 5.0));
+        assert_eq!(ring_angle(c, at(-53.0, 115.0), 100.0, false), (-55.0, 5.0));
+        assert_eq!(ring_angle(c, at(-52.0, 300.0), 100.0, false), (-50.0, 5.0));
+        assert_eq!(ring_angle(c, at(-52.0, 115.0), 100.0, true), (-45.0, 15.0));
+        assert_eq!(ring_angle(c, at(0.0, 115.0), 100.0, false).0, 0.0);
+        assert_eq!(ring_angle(c, at(-179.9, 115.0), 100.0, false).0, 180.0);
+    }
+
+    #[test]
+    fn ring_surrounds_the_motif_and_stays_visible() {
+        assert_eq!(
+            ring_radius([120.0, 160.0], 300.0, [900.0, 600.0], 14.0),
+            116.0
+        );
+        assert_eq!(ring_radius([4.0, 4.0], 300.0, [900.0, 600.0], 14.0), 70.0);
+        // Nahe am Rand kleiner, aber greifbar.
+        assert_eq!(
+            ring_radius([120.0, 160.0], 106.0, [900.0, 600.0], 14.0),
+            80.0
+        );
+        assert_eq!(
+            ring_radius([120.0, 160.0], 20.0, [900.0, 600.0], 14.0),
+            60.0
+        );
+        let largest = ring_radius([3000.0, 4000.0], 300.0, [900.0, 600.0], 14.0);
+        assert!((largest * RING_ORBIT - 286.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn ignored_objects_do_not_stop_the_motif_at_the_bed_edge() {
+        // Group with an outer frame that is ignored: the inner rect has to
+        // reach every edge of the bed.
+        let mut p = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100"><g><rect width="200" height="100"/><rect x="50" y="40" width="20" height="10"/></g></svg>"#.into(),
+            width_mm: 200.0,
+            height_mm: 100.0,
+            ..motif()
+        };
+        let mut step = visicut_core::project::JobStep::new(Operation::Cut);
+        step.objects = vec![1];
+        p.steps = vec![step];
+        let at =
+            |p: &Project, x: f32, y: f32| (p.x_mm - x).abs() < 1e-3 && (p.y_mm - y).abs() < 1e-3;
+        assert!(nudge(&mut p, -10_000.0, -10_000.0));
+        assert!(at(&p, -50.0, -40.0), "{} {}", p.x_mm, p.y_mm);
+        assert!(p.validate().is_ok());
+        assert!(nudge(&mut p, 10_000.0, 10_000.0));
+        assert!(at(&p, 930.0, 550.0), "{} {}", p.x_mm, p.y_mm);
+        assert!(p.validate().is_ok());
     }
 
     #[test]

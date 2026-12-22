@@ -195,7 +195,7 @@ impl Command {
             Self::SaveAs => (COMMAND_SHIFT, Key::S),
             Self::Export => (COMMAND_SHIFT, Key::E),
             Self::Quit => (Modifiers::COMMAND, Key::Q),
-            Self::Devices => (Modifiers::COMMAND, Key::Comma),
+            Self::Devices => (Modifiers::COMMAND, Key::E),
             Self::ToggleCamera => (Modifiers::COMMAND, Key::K),
             Self::RefreshCamera => (COMMAND_SHIFT, Key::K),
             Self::ZoomIn => (Modifiers::COMMAND, Key::Plus),
@@ -215,6 +215,8 @@ impl Command {
             Self::Copy => (Modifiers::COMMAND, Key::C),
             Self::Paste => (Modifiers::COMMAND, Key::V),
             Self::PasteInPlace => (Modifiers::COMMAND, Key::F),
+            Self::RotateLeft => (Modifiers::COMMAND, Key::Comma),
+            Self::RotateRight => (Modifiers::COMMAND, Key::Period),
             Self::Demo
             | Self::Vectorize
             | Self::Remnants
@@ -228,8 +230,6 @@ impl Command {
             | Self::Array
             | Self::Nest
             | Self::DuplicatePart
-            | Self::RotateLeft
-            | Self::RotateRight
             | Self::RotateBy
             | Self::FlipHorizontal
             | Self::FlipVertical
@@ -639,7 +639,7 @@ fn fitting_groups(ui: &egui::Ui, groups: &[(ViewGroup, Vec<&str>)]) -> usize {
 }
 
 /// Reihenfolge im Fenster „Tastenkürzel“.
-const SHORTCUT_LIST: [Command; 26] = [
+const SHORTCUT_LIST: [Command; 28] = [
     Command::New,
     Command::Open,
     Command::AddPart,
@@ -653,6 +653,8 @@ const SHORTCUT_LIST: [Command; 26] = [
     Command::Copy,
     Command::Paste,
     Command::PasteInPlace,
+    Command::RotateLeft,
+    Command::RotateRight,
     Command::Delete,
     Command::ZoomIn,
     Command::ZoomOut,
@@ -892,6 +894,8 @@ struct CanvasView {
     /// bestimmt; leer, solange das Bett nicht gezeigt wurde.
     visible_mm: [f32; 4],
     show_grid: bool,
+    /// Drehen ist gewählt: Winkelring um das Motiv und Feld „Drehen“.
+    rotating: bool,
     /// Ziehen an einem Anfasser des gewählten Teils.
     handle_drag: Option<HandleDrag>,
     /// Das Teil, an dessen Anfasser gezogen wird: Wird inzwischen ein
@@ -1082,6 +1086,7 @@ impl VisiCutR {
                 hover_outline: None,
                 all_outlines: None,
                 outlines_pending: None,
+                rotating: false,
                 handle_drag: None,
                 handle_part: None,
                 position_popup: None,
@@ -1167,7 +1172,7 @@ impl VisiCutR {
                 .get(index + 1)
                 .map(|path| (PathBuf::from(path), 0));
         }
-        // Reiter für die Aufnahme: `--page preview|materials|job|general|devices`.
+        // Reiter für die Aufnahme: `--page preview|materials|job|general|devices|rotate`.
         if let Some(index) = arguments.iter().position(|argument| argument == "--page") {
             match arguments.get(index + 1).map(String::as_str) {
                 Some("preview") => self.navigation.show_preview = true,
@@ -1176,6 +1181,7 @@ impl VisiCutR {
                 Some("job") => self.show_settings(SettingsPage::Job),
                 Some("general") => self.show_settings(SettingsPage::General),
                 Some("addins") => self.show_settings(SettingsPage::AddIns),
+                Some("rotate") => self.canvas.rotating = true,
                 _ => {}
             }
         }
@@ -1831,6 +1837,7 @@ impl VisiCutR {
         self.project.part_source_file = None;
         self.project.part_parametric = None;
         self.project.part_text = None;
+        self.project.part_rotation_deg = 0.0;
         // Abschneiden am Bettrand gilt nur für die Zeichnung, für die es
         // bestätigt wurde.
         self.project.clip_to_bed = None;
@@ -3584,7 +3591,7 @@ impl VisiCutR {
         {
             self.jobs.clear_object_selection();
         }
-        // Widerrufen, Wiederholen, Löschen und Duplizieren nur ohne aktives Eingabefeld,
+        // Widerrufen, Wiederholen, Löschen, Duplizieren und Drehen nur ohne aktives Eingabefeld,
         // damit diese Tasten dort weiter Text bearbeiten.
         let mut pasted = None;
         let editing = ctx.input_mut(|i| {
@@ -3600,6 +3607,14 @@ impl VisiCutR {
             }
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 commands.push(Command::PasteInPlace);
+            }
+            for command in [Command::RotateLeft, Command::RotateRight] {
+                if command
+                    .shortcut()
+                    .is_some_and(|shortcut| i.consume_shortcut(&shortcut))
+                {
+                    commands.push(command);
+                }
             }
             // ⌘C und ⌘V kommen als Ereignisse, ⌘V nur mit Text in der
             // Zwischenablage (dort liegt das kopierte Teil, siehe `copy_part`).
@@ -4097,38 +4112,66 @@ impl VisiCutR {
         self.file.dirty |= dirty;
     }
 
-    /// Aufklappfeld „Drehen“ der Objektleiste: freier Winkel und 90°-Schritte.
+    /// Feld „Drehen“ der Objektleiste: Winkel gegenüber der ursprünglichen
+    /// Zeichnung und 90°-Schritte.
     fn rotate_panel(&mut self, ui: &mut egui::Ui, clicked: &mut Option<Command>) {
         let editable = self.textures.active.is_some() && !self.busy();
-        ui.horizontal(|ui| {
-            ui.label(tr("Winkel"));
+        let current = self.project.part_rotation_deg;
+        // Beim Ziehen am Ring läuft der Winkel mit.
+        let mut angle = match self.canvas.handle_drag {
+            Some(HandleDrag::Ring { degrees, .. }) => f64::from(degrees),
+            _ => current,
+        };
+        // Zwei gleich breite Spalten: Das Winkelfeld steht genau über dem
+        // rechten Knopf, die Stufen enden an derselben Kante.
+        const COLUMN: f32 = 92.0;
+        const GAP: f32 = 8.0;
+        ui.set_width(2.0 * COLUMN + GAP);
+        ui.spacing_mut().item_spacing.x = GAP;
+        let size = Vec2::new(COLUMN, 28.0);
+        // Beschriftung links, `add` am rechten Rand der Zeile.
+        fn line<R>(
+            ui: &mut egui::Ui,
+            height: f32,
+            label: egui::RichText,
+            add: impl FnOnce(&mut egui::Ui) -> R,
+        ) -> R {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
+                        .inner
+                },
+            )
+            .inner
+        }
+        line(ui, size.y, tr("Winkel").into(), |ui| {
             // Feste Breite und kein Ziehen: anklicken, Zahl tippen, Enter dreht.
             let field = ui
-                .add_sized(
-                    [80.0, ui.spacing().interact_size.y],
-                    form::number(&mut self.inspector.rotate_deg)
-                        .range(-360.0..=360.0)
-                        .speed(0.0)
-                        .fixed_decimals(0)
-                        .suffix("°"),
-                )
+                .add_enabled_ui(editable, |ui| {
+                    ui.add_sized(
+                        size,
+                        form::number(&mut angle)
+                            .range(-360.0..=360.0)
+                            .speed(0.0)
+                            .fixed_decimals(0)
+                            // Erst beim Bestätigen drehen, nicht je Ziffer.
+                            .update_while_editing(false)
+                            .suffix("°"),
+                    )
+                })
+                .inner
                 .on_hover_text(tr(
                     "Anklicken und Winkel eingeben; positive Winkel drehen im Uhrzeigersinn",
                 ));
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            self.inspector.rotate_deg = self.inspector.rotate_deg.round();
-            if (ui
-                .add_enabled(
-                    editable && self.inspector.rotate_deg != 0.0,
-                    egui::Button::new("✔"),
-                )
-                .on_hover_text(tr("Anwenden"))
-                .clicked()
-                || enter)
-                && editable
-                && self.inspector.rotate_deg != 0.0
-            {
-                *clicked = Some(Command::RotateBy);
+            if field.changed() && editable {
+                let turn = visicut_core::compose::signed_degrees(angle.round() - current);
+                if turn != 0.0 {
+                    self.inspector.rotate_deg = turn as f32;
+                    *clicked = Some(Command::RotateBy);
+                }
             }
         });
         ui.horizontal(|ui| {
@@ -4137,14 +4180,24 @@ impl VisiCutR {
                 (Command::RotateRight, "⟳ 90°"),
             ] {
                 if ui
-                    .add_enabled(editable, egui::Button::new(text))
-                    .on_hover_text(command.title())
+                    .add_enabled(editable, egui::Button::new(text).min_size(size))
+                    .on_hover_text(command_hint(ui, command))
                     .clicked()
                 {
                     *clicked = Some(command);
                 }
             }
         });
+        // Stufen des Winkelrings.
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (place, step) in [
+            (tr("Ankerstriche innen"), "45°"),
+            (tr("Skala und außen"), "5°"),
+        ] {
+            let small = |text: &str| egui::RichText::new(text).small().weak();
+            line(ui, 14.0, small(place), |ui| ui.label(small(step)));
+        }
     }
 
     /// Rechnet die farbige Bearbeitung neu, wenn sich Motiv, Teile oder
@@ -4487,16 +4540,9 @@ impl VisiCutR {
     fn object_bar(&mut self, ui: &mut egui::Ui, clicked: &mut Option<Command>) {
         use object_bar::Icon;
         let editable = self.textures.active.is_some() && !self.busy();
-        let hover = |ui: &egui::Ui, command: Command| {
-            let mut text = command.title().trim_end_matches(" …").to_owned();
-            if let Some(shortcut) = command.shortcut() {
-                text += &format!(" ({})", ui.ctx().format_shortcut(&shortcut));
-            }
-            text
-        };
         object_bar::bar(ui, |ui| {
             let mut tool = |ui: &mut egui::Ui, icon: Icon, command: Command| {
-                let text = hover(ui, command);
+                let text = command_hint(ui, command);
                 if object_bar::button(ui, icon, self.enabled(command), false, &text).clicked() {
                     *clicked = Some(command);
                 }
@@ -4523,9 +4569,21 @@ impl VisiCutR {
                 popup(ui, Icon::Transform, tr("Position und Größe"), &moving);
             self.canvas.position_popup = Some(position_id);
             let (scale_id, scale) = popup(ui, Icon::Scale, tr("Skalieren"), tr("Skalieren"));
-            let (rotate_id, rotate) = popup(ui, Icon::Rotate, tr("Drehen"), tr("Drehen"));
+            // Drehen zeigt zugleich den Winkelring auf der Arbeitsfläche.
+            let rotate = object_bar::button(
+                ui,
+                Icon::Rotate,
+                editable,
+                self.canvas.rotating && editable,
+                tr("Drehen"),
+            );
+            if rotate.clicked() {
+                self.canvas.rotating = !self.canvas.rotating;
+            } else if position.clicked() || scale.clicked() {
+                self.canvas.rotating = false;
+            }
             let mut tool = |ui: &mut egui::Ui, icon: Icon, command: Command| {
-                let text = hover(ui, command);
+                let text = command_hint(ui, command);
                 if object_bar::button(ui, icon, self.enabled(command), false, &text).clicked() {
                     *clicked = Some(command);
                 }
@@ -4559,11 +4617,23 @@ impl VisiCutR {
                 ui.add_space(4.0);
                 self.scale_panel(ui);
             });
-            panel(&rotate, rotate_id).show(|ui| {
-                ui.label(egui::RichText::new(tr("Drehen")).strong());
-                ui.add_space(4.0);
-                self.rotate_panel(ui, clicked);
-            });
+            // Bleibt beim Ziehen am Ring offen; Esc oder ein Klick neben das
+            // Motiv beendet das Drehen.
+            let mut open = self.canvas.rotating && self.textures.active.is_some();
+            if open {
+                egui::Popup::from_response(&rotate)
+                    .id(ui.make_persistent_id("rotate_panel"))
+                    .frame(popup_frame)
+                    .open_bool(&mut open)
+                    .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+                    .gap(6.0)
+                    .show(|ui| {
+                        ui.label(egui::RichText::new(tr("Drehen")).strong());
+                        ui.add_space(4.0);
+                        self.rotate_panel(ui, clicked);
+                    });
+                self.canvas.rotating = open;
+            }
         });
     }
 
@@ -4722,6 +4792,8 @@ impl VisiCutR {
                 RULER,
                 [left, top, right, bottom],
             );
+            // Über den Linealen, sonst verdecken sie den Ring am Bettrand.
+            self.rotation_ring(ui, view, clicked);
         });
     }
 
@@ -4741,18 +4813,20 @@ impl VisiCutR {
         }
     }
 
-    /// Klick auf eine freie Stelle nimmt den Fokus aus Eingabefeldern;
+    /// Klick auf eine freie Stelle nimmt den Fokus aus Eingabefeldern und
+    /// beendet das Drehen;
     /// Rechtsklick fügt ein kopiertes Teil ein.
     fn free_area_menu(
-        &self,
+        &mut self,
         ui: &egui::Ui,
         response: &egui::Response,
         clicked: &mut Option<Command>,
     ) {
-        if response.clicked()
-            && let Some(id) = ui.memory(|m| m.focused())
-        {
-            ui.memory_mut(|m| m.surrender_focus(id));
+        if response.clicked() {
+            self.canvas.rotating = false;
+            if let Some(id) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
         }
         let can_paste = self.enabled(Command::Paste);
         response.context_menu(|ui| {
@@ -5265,7 +5339,8 @@ impl VisiCutR {
 
     /// Anfasser wie in VisiCut: Ecken und Kantenmitten skalieren (Kette im
     /// Feld B/H hält das Seitenverhältnis, Umschalt kehrt das um), der Kreis
-    /// über der Mitte dreht (Umschalt rastet in 15°-Schritten ein).
+    /// über der Mitte dreht (Umschalt rastet in 15°-Schritten ein), ein Klick
+    /// auf ihn zeigt den Winkelring.
     fn handles(
         &mut self,
         ui: &mut egui::Ui,
@@ -5277,6 +5352,10 @@ impl VisiCutR {
         let part = project_identity(&self.project);
         if self.canvas.handle_drag.is_some() && self.canvas.handle_part != Some(part) {
             self.canvas.handle_drag = None;
+        }
+        // Beim Drehen ersetzt der Winkelring die Anfasser.
+        if self.canvas.rotating {
+            return;
         }
         let shift = ui.input(|i| i.modifiers.shift);
         self.resize_handles(ui, motif, view, shift);
@@ -5297,7 +5376,8 @@ impl VisiCutR {
                 motif.center_bottom() + Vec2::new(0.0, KNOB_DISTANCE),
             )
         };
-        self.rotate_handle(ui, motif, knob, shift, clicked);
+        let pivot = view.pivot(&self.project);
+        self.rotate_handle(ui, pivot, knob, shift, clicked);
         if self.canvas.handle_drag.is_none() {
             self.canvas.handle_part = None;
         } else if self.canvas.handle_part.is_none() {
@@ -5308,7 +5388,9 @@ impl VisiCutR {
         painter.circle(knob, 4.5, Color32::WHITE, HANDLE_STROKE);
         // Vorschau der Drehung: Motiv und Rahmen gedreht um die Mitte.
         if let Some(HandleDrag::Rotate { degrees, .. }) = self.canvas.handle_drag {
-            paint_rotation(ui, motif, texture, knob, degrees);
+            paint_rotation(ui, motif, view.pivot(&self.project), texture, degrees);
+            let total = self.project.part_rotation_deg + f64::from(degrees);
+            paint_angle(ui, knob, visicut_core::compose::signed_degrees(total));
         }
     }
 
@@ -5360,12 +5442,12 @@ impl VisiCutR {
         }
     }
 
-    /// Drehanfasser bei `knob`: Ziehen merkt den Winkel, Loslassen dreht wie
+    /// Drehanfasser bei `knob` um `center`: Ziehen merkt den Winkel, Loslassen dreht wie
     /// „Drehen“ im Inspektor.
     fn rotate_handle(
         &mut self,
         ui: &egui::Ui,
-        motif: Rect,
+        center: Pos2,
         knob: Pos2,
         shift: bool,
         clicked: &mut Option<Command>,
@@ -5374,12 +5456,17 @@ impl VisiCutR {
             .interact(
                 Rect::from_center_size(knob, Vec2::splat(16.0)),
                 ui.id().with("rotate"),
-                Sense::drag(),
+                Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::Alias)
-            .on_hover_text(tr("Ziehen dreht das Motiv; mit Umschalt in 15°-Schritten"));
+            .on_hover_text(tr(
+                "Ziehen dreht das Motiv, mit Umschalt in 15°-Schritten; Klicken zeigt den Winkelring",
+            ));
+        if response.clicked() {
+            self.canvas.rotating = true;
+        }
         if response.drag_started()
-            && let Some(start) = response.interact_pointer_pos()
+            && let Some(start) = ui.input(|i| i.pointer.press_origin())
         {
             self.canvas.handle_drag = Some(HandleDrag::Rotate {
                 start,
@@ -5390,7 +5477,6 @@ impl VisiCutR {
             && let (Some(HandleDrag::Rotate { start, .. }), Some(pointer)) =
                 (self.canvas.handle_drag, response.interact_pointer_pos())
         {
-            let center = motif.center();
             let degrees = workspace::drag_rotation(
                 [center.x, center.y],
                 [start.x, start.y],
@@ -5410,6 +5496,103 @@ impl VisiCutR {
                 *clicked = Some(Command::RotateBy);
             }
             self.canvas.handle_drag = None;
+        }
+    }
+
+    /// Winkelring um das gewählte Teil, solange „Drehen“ gewählt ist: Ziehen
+    /// oder Klicken am Ring stellt den Winkel gegenüber der ursprünglichen
+    /// Zeichnung ein, Loslassen dreht. Wo der Zeiger beim Ziehen steht,
+    /// bestimmt die Schrittweite (siehe [`workspace::ring_angle`]).
+    fn rotation_ring(&mut self, ui: &mut egui::Ui, view: BedView, clicked: &mut Option<Command>) {
+        /// Rand außerhalb der Bahn, auf der der Griff läuft.
+        const MARGIN: f32 = 14.0;
+        let texture = self.textures.active.as_ref().map(egui::TextureHandle::id);
+        let (true, false, Some(texture)) = (self.canvas.rotating, self.busy(), texture) else {
+            if matches!(self.canvas.handle_drag, Some(HandleDrag::Ring { .. })) {
+                self.canvas.handle_drag = None;
+            }
+            return;
+        };
+        let p = &self.project;
+        let motif = view.to_screen([p.x_mm, p.y_mm, p.width_mm, p.height_mm]);
+        // Um das, was bearbeitet wird; Ignoriertes zählt nicht.
+        let [left, top, right, bottom] = p.content_at(p.x_mm, p.y_mm);
+        let size = Vec2::new(right - left, bottom - top) * view.scale;
+        let pivot = view.pivot(p);
+        let visible = ui.clip_rect();
+        let (near, far) = (pivot - visible.min, visible.max - pivot);
+        let room = near.min(far).min_elem();
+        let radius = workspace::ring_radius(size.into(), room, visible.size().into(), MARGIN);
+        // Ganz am Rand des Ausschnitts rückt der Ring so weit herein, dass jeder
+        // Winkel erreichbar bleibt.
+        let inner = visible.shrink(radius * workspace::RING_ORBIT + MARGIN);
+        let center = if inner.is_positive() {
+            inner.clamp(pivot)
+        } else {
+            visible.center()
+        };
+        let current = p.part_rotation_deg as f32;
+        let on_ring = |degrees: f32, radius: f32| {
+            center + Vec2::angled((degrees - 90.0).to_radians()) * radius
+        };
+        // Viele kleine Greifflächen über Skala und Bahn: Innen bleibt das
+        // Motiv verschiebbar.
+        let orbit = radius * workspace::RING_ORBIT;
+        let grip = (orbit - radius + 16.0).max(28.0);
+        let middle = (radius + orbit) / 2.0;
+        let count = (std::f32::consts::TAU * middle / (grip * 0.6)).ceil() as usize;
+        let mut pressed = false;
+        for i in 0..count {
+            let at = on_ring(360.0 * i as f32 / count as f32, middle);
+            let response = ui
+                .interact(
+                    Rect::from_center_size(at, Vec2::splat(grip)),
+                    ui.id().with(("ring", i)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_and_drag_cursor(egui::CursorIcon::Grabbing);
+            pressed |= response.is_pointer_button_down_on();
+        }
+        let (pointer, primary, shift) = ui.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_down(),
+                i.modifiers.shift,
+            )
+        });
+        let (mut shown, mut step) = (current, 0.0);
+        if pressed
+            && primary
+            && let Some(pointer) = pointer
+        {
+            let start = match self.canvas.handle_drag {
+                Some(HandleDrag::Ring { start, .. }) => start,
+                _ => pointer,
+            };
+            // Den Griff nur anzufassen, ändert einen krummen Winkel nicht.
+            let held = start.distance(on_ring(current, orbit)) <= grip / 2.0
+                && pointer.distance(start) < 4.0;
+            if !held {
+                (shown, step) = workspace::ring_angle(center.into(), pointer.into(), radius, shift);
+            }
+            self.canvas.handle_drag = Some(HandleDrag::Ring {
+                start,
+                degrees: shown,
+            });
+            self.canvas.handle_part = Some(project_identity(&self.project));
+            paint_rotation(ui, motif, pivot, texture, shown - current);
+        } else if let Some(HandleDrag::Ring { degrees, .. }) = self.canvas.handle_drag {
+            self.canvas.handle_drag = None;
+            self.canvas.handle_part = None;
+            if degrees != current {
+                shown = degrees;
+                self.inspector.rotate_deg = degrees - current;
+                *clicked = Some(Command::RotateBy);
+            }
+        }
+        paint_ring(ui.painter(), center, radius, shown, step);
+        if let (true, Some(pointer)) = (pressed && primary, pointer) {
+            paint_angle(ui, pointer + Vec2::new(6.0, -22.0), f64::from(shown));
         }
     }
 
@@ -6428,6 +6611,12 @@ impl BedView {
         )
     }
 
+    /// Drehpunkt des gewählten Teils auf dem Bildschirm.
+    fn pivot(self, project: &Project) -> Pos2 {
+        let [x, y] = project.pivot().map(|v| v as f32);
+        self.rect.min + Vec2::new(x, y) * self.scale
+    }
+
     /// Bildschirmpunkt in mm vom Bettursprung.
     fn to_mm(self, pos: Pos2) -> [f32; 2] {
         let mm = (pos - self.rect.min) / self.scale;
@@ -6452,6 +6641,7 @@ fn merge_parametric_result(current: &Project, result: &Project) -> Project {
         part.width_mm = new.width_mm;
         part.height_mm = new.height_mm;
         part.parametric = new.parametric;
+        part.rotation_deg = new.rotation_deg;
         part.steps = new.steps;
         part.ignore_filters = new.ignore_filters;
     }
@@ -6536,6 +6726,15 @@ fn paint_cut_off(painter: &egui::Painter, full: Rect, bed: Rect) {
     ));
 }
 
+/// Hinweis zu einem Knopf: Name des Befehls mit seinem Tastenkürzel.
+fn command_hint(ui: &egui::Ui, command: Command) -> String {
+    let mut text = command.title().trim_end_matches(" …").to_owned();
+    if let Some(shortcut) = command.shortcut() {
+        text += &format!(" ({})", ui.ctx().format_shortcut(&shortcut));
+    }
+    text
+}
+
 /// Menüeintrag eines Befehls mit seinem Tastenkürzel.
 fn command_button(ui: &egui::Ui, command: Command) -> egui::Button<'static> {
     let button = egui::Button::new(command.title());
@@ -6545,16 +6744,20 @@ fn command_button(ui: &egui::Ui, command: Command) -> egui::Button<'static> {
     }
 }
 
-/// Gedrehtes Motiv mit gestricheltem Rahmen und Winkel neben dem
-/// Drehanfasser `knob`.
-fn paint_rotation(ui: &egui::Ui, motif: Rect, texture: egui::TextureId, knob: Pos2, degrees: f32) {
+/// Um `center` gedrehtes Motiv mit gestricheltem Rahmen.
+fn paint_rotation(
+    ui: &egui::Ui,
+    motif: Rect,
+    center: Pos2,
+    texture: egui::TextureId,
+    degrees: f32,
+) {
     let angle = degrees.to_radians();
     egui::Image::new((texture, motif.size()))
-        .rotate(angle, Vec2::splat(0.5))
+        .rotate(angle, (center - motif.min) / motif.size())
         .tint(Color32::from_white_alpha(160))
         .paint_at(ui, motif);
     let rotation = egui::emath::Rot2::from_angle(angle);
-    let center = motif.center();
     let corners: Vec<Pos2> = [
         motif.left_top(),
         motif.right_top(),
@@ -6571,13 +6774,103 @@ fn paint_rotation(ui: &egui::Ui, motif: Rect, texture: egui::TextureId, knob: Po
         5.0,
         3.0,
     ));
-    ui.painter().text(
-        knob + Vec2::new(12.0, 0.0),
-        egui::Align2::LEFT_CENTER,
+}
+
+/// Winkel in einem dunklen Feld rechts von `at`.
+fn paint_angle(ui: &egui::Ui, at: Pos2, degrees: f64) {
+    let painter = ui.painter();
+    let text = painter.layout_no_wrap(
         format!("{degrees:.0}°"),
-        egui::FontId::proportional(12.0),
-        Color32::from_gray(40),
+        egui::FontId::proportional(14.0),
+        Color32::WHITE,
     );
+    let field = Rect::from_min_size(
+        at + Vec2::new(12.0, -text.size().y / 2.0 - 3.0),
+        text.size() + Vec2::new(14.0, 6.0),
+    );
+    painter.rect_filled(field, 4.0, form::TOPBAR);
+    painter.galley(field.min + Vec2::new(7.0, 3.0), text, Color32::WHITE);
+}
+
+/// Winkelring wie in Bambu Studio: Skala alle 5° (jeder zweite Strich lang),
+/// Ankerstriche alle 45° im Inneren, Strahlen bei 0° und `degrees`, außen
+/// die Bahn mit dem Griff. Der Strich, an dem der Griff gerade rastet
+/// (`step` 5° oder 45°, 0 ohne Ziehen), ist hervorgehoben.
+fn paint_ring(painter: &egui::Painter, center: Pos2, radius: f32, degrees: f32, step: f32) {
+    let at =
+        |degrees: f32, radius: f32| center + Vec2::angled((degrees - 90.0).to_radians()) * radius;
+    // Weiß hinterlegt, damit alles auch auf Motiv und Kamerabild lesbar ist.
+    let line = |points: [Pos2; 2], width: f32, color: Color32| {
+        painter.line_segment(
+            points,
+            Stroke::new(width + 2.0, Color32::from_white_alpha(200)),
+        );
+        painter.line_segment(points, Stroke::new(width, color));
+    };
+    let dark = Color32::from_gray(70);
+    let orbit = radius * workspace::RING_ORBIT;
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(3.5, Color32::from_white_alpha(200)),
+    );
+    painter.circle_stroke(center, radius, Stroke::new(1.5, dark));
+    for tick in 0..72 {
+        let angle = tick as f32 * 5.0;
+        let length = workspace::RING_TICK * if tick % 2 == 0 { 1.0 } else { 0.5 };
+        line(
+            [at(angle, radius), at(angle, radius * (1.0 + length))],
+            1.0,
+            dark,
+        );
+    }
+    let [inside, outside] = workspace::RING_ANCHORS;
+    for anchor in 0..8 {
+        let angle = anchor as f32 * 45.0;
+        line(
+            [at(angle, radius * inside), at(angle, radius * outside)],
+            1.5,
+            dark,
+        );
+    }
+    // Bahn des Griffs, von 0° bis zum Winkel kräftig.
+    painter.circle_stroke(center, orbit, Stroke::new(1.0, form::ACCENT));
+    if degrees != 0.0 {
+        let steps = (degrees.abs() / 3.0).ceil().max(1.0) as usize;
+        let arc = (0..=steps).map(|i| at(degrees * i as f32 / steps as f32, orbit));
+        painter.add(egui::Shape::line(
+            arc.collect(),
+            Stroke::new(3.0, form::ACCENT),
+        ));
+        line([center, at(0.0, orbit)], 1.0, dark);
+    }
+    line([center, at(degrees, orbit)], 1.0, form::ACCENT);
+    if step == 45.0 {
+        let anchor = [at(degrees, radius * inside), at(degrees, radius * outside)];
+        line(anchor, 4.0, form::ACCENT);
+    } else if step == 5.0 {
+        let tick = [
+            at(degrees, radius),
+            at(degrees, radius * (1.0 + workspace::RING_TICK)),
+        ];
+        line(tick, 4.0, form::ACCENT);
+    }
+    // Griff: Doppelpfeil entlang der Bahn.
+    let knob = at(degrees, orbit);
+    let along = Vec2::angled(degrees.to_radians());
+    let across = along.rot90();
+    for side in [-1.0, 1.0] {
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                knob + along * side * 15.0,
+                knob + along * side * 4.0 + across * 7.0,
+                knob + along * side * 4.0 - across * 7.0,
+            ],
+            form::ACCENT,
+            Stroke::new(1.0, Color32::WHITE),
+        ));
+    }
+    painter.circle(knob, 5.0, form::ACCENT, Stroke::new(1.0, Color32::WHITE));
 }
 
 /// Breite der Lineale am Arbeitsbett.
@@ -6644,12 +6937,13 @@ const HANDLE_STROKE: Stroke = Stroke {
     color: Color32::from_black_alpha(200),
 };
 
-/// Ziehen an einem Anfasser: Lage und Größe (mm) beim Start bzw. Startpunkt
-/// und aktueller Winkel des Drehanfassers.
+/// Ziehen an einem Anfasser: Lage und Größe (mm) beim Start, Startpunkt
+/// und Winkel des Drehanfassers (relativ) bzw. des Winkelrings (absolut).
 #[derive(Clone, Copy)]
 enum HandleDrag {
     Resize([f32; 4]),
     Rotate { start: Pos2, degrees: f32 },
+    Ring { start: Pos2, degrees: f32 },
 }
 
 /// Ergebnis einer Update-Prüfung im Hintergrund.
@@ -7265,8 +7559,8 @@ mod tests {
     #[test]
     fn every_listed_shortcut_is_handled() {
         // ⌘R stood in the menu and the shortcut list but did nothing.
-        // Undo, Redo, Duplicate, Delete, Copy and Paste are handled outside
-        // text fields.
+        // Undo, Redo, Duplicate, Delete, Copy, Paste and turning are handled
+        // outside text fields.
         let editing = [
             Command::Undo,
             Command::Redo,
@@ -7275,6 +7569,8 @@ mod tests {
             Command::Copy,
             Command::Paste,
             Command::PasteInPlace,
+            Command::RotateLeft,
+            Command::RotateRight,
         ];
         for command in SHORTCUT_LIST {
             assert!(command.shortcut().is_some(), "{}", command.title());

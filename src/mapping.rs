@@ -407,38 +407,46 @@ fn collect(
 /// rule steps match filters (an empty filter list matches everything), and
 /// rest steps take objects matched by no rule, ignore rule or manual step.
 pub fn resolve(project: &Project) -> Result<Vec<Vec<usize>>, MappingError> {
-    for filter in project
-        .steps
+    resolve_steps(
+        &project.svg,
+        &project.steps,
+        &project.ignore_filters,
+        project.similar_colors,
+    )
+}
+
+/// [`resolve`] for the drawing and assignment of any part.
+pub(crate) fn resolve_steps(
+    svg: &str,
+    steps: &[JobStep],
+    ignore_filters: &[Vec<Filter>],
+    similar_colors: bool,
+) -> Result<Vec<Vec<usize>>, MappingError> {
+    for filter in steps
         .iter()
         .flat_map(|s| s.filters.iter().flatten())
-        .chain(project.ignore_filters.iter().flatten())
+        .chain(ignore_filters.iter().flatten())
     {
         filter.validate()?;
     }
-    let rules = project.steps.iter().any(|s| s.filters.is_some() || s.rest)
-        || !project.ignore_filters.is_empty();
-    let objects = if rules {
-        attributes(&project.svg)?
-    } else {
-        Vec::new()
-    };
+    let rules = steps.iter().any(|s| s.filters.is_some() || s.rest) || !ignore_filters.is_empty();
+    let objects = if rules { attributes(svg)? } else { Vec::new() };
     let count = if rules {
         objects.len()
     } else {
-        crate::selection::objects(&project.svg)?.len()
+        crate::selection::objects(svg)?.len()
     };
     let matching = |filters: &[Filter]| -> Vec<usize> {
         (0..count)
             .filter(|i| {
                 filters
                     .iter()
-                    .all(|f| f.matches_with(&objects[*i], project.similar_colors))
+                    .all(|f| f.matches_with(&objects[*i], similar_colors))
             })
             .collect()
     };
     let mut claimed = vec![false; count];
-    let mut selections: Vec<Option<Vec<usize>>> = project
-        .steps
+    let mut selections: Vec<Option<Vec<usize>>> = steps
         .iter()
         .map(|step: &JobStep| {
             let selected = match &step.filters {
@@ -454,7 +462,7 @@ pub fn resolve(project: &Project) -> Result<Vec<Vec<usize>>, MappingError> {
             Some(selected)
         })
         .collect();
-    for filters in &project.ignore_filters {
+    for filters in ignore_filters {
         for i in matching(filters) {
             claimed[i] = true;
         }

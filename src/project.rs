@@ -728,46 +728,63 @@ impl Project {
     /// Accepts cutting off at the bed edge for every part that reaches past
     /// it now. Parts added or imported later are asked again.
     pub fn accept_clipping(&mut self) {
-        if !self.fits_bed(
-            &self.svg,
-            self.x_mm,
-            self.y_mm,
-            self.width_mm,
-            self.height_mm,
-        ) {
-            self.clip_to_bed = Some(self.consent(
-                &self.svg,
-                self.x_mm,
-                self.y_mm,
-                self.width_mm,
-                self.height_mm,
-            ));
+        if !self.fits_bed(self.placed()) {
+            self.clip_to_bed = Some(self.consent(self.placed()));
         }
         let mut parts = std::mem::take(&mut self.parts);
         for part in &mut parts {
-            if !self.fits_bed(
-                &part.svg,
-                part.x_mm,
-                part.y_mm,
-                part.width_mm,
-                part.height_mm,
-            ) {
-                part.clip_to_bed = Some(self.consent(
-                    &part.svg,
-                    part.x_mm,
-                    part.y_mm,
-                    part.width_mm,
-                    part.height_mm,
-                ));
+            if !self.fits_bed(part.placed()) {
+                part.clip_to_bed = Some(self.consent(part.placed()));
             }
         }
         self.parts = parts;
     }
 
+    /// Placement of the active part.
+    fn placed(&self) -> Placed<'_> {
+        Placed {
+            svg: &self.svg,
+            steps: &self.steps,
+            ignore_filters: &self.ignore_filters,
+            x: self.x_mm,
+            y: self.y_mm,
+            width: self.width_mm,
+            height: self.height_mm,
+        }
+    }
+
+    /// Bed position `[left, top, right, bottom]` (mm) of what is processed
+    /// of a part; ignored objects do not count.
+    fn content(&self, placed: Placed) -> [f32; 4] {
+        let [left, top, right, bottom] = processed(placed, self.similar_colors).fraction;
+        [
+            placed.x + left * placed.width,
+            placed.y + top * placed.height,
+            placed.x + right * placed.width,
+            placed.y + bottom * placed.height,
+        ]
+    }
+
+    /// Bed position `[left, top, right, bottom]` (mm) of what is processed
+    /// of the active part if its page lay at `x`/`y`.
+    pub fn content_at(&self, x: f32, y: f32) -> [f32; 4] {
+        self.content(Placed {
+            x,
+            y,
+            ..self.placed()
+        })
+    }
+
+    /// Bed position `[left, top, right, bottom]` (mm) of what is processed
+    /// of `part`.
+    pub fn part_content(&self, part: &Part) -> [f32; 4] {
+        self.content(part.placed())
+    }
+
     /// How far a drawing reaches past the bed, `[left, top, right, bottom]`
     /// in mm.
-    fn overhang(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> [f32; 4] {
-        let [left, top, right, bottom] = content_on_bed(svg, x, y, width, height);
+    fn overhang(&self, placed: Placed) -> [f32; 4] {
+        let [left, top, right, bottom] = self.content(placed);
         [
             (-left).max(0.0),
             (-top).max(0.0),
@@ -776,101 +793,66 @@ impl Project {
         ]
     }
 
-    fn consent(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> ClipConsent {
+    fn consent(&self, placed: Placed) -> ClipConsent {
         ClipConsent {
-            drawing: drawing_hash(svg),
-            overhang: self.overhang(svg, x, y, width, height),
+            drawing: processed(placed, self.similar_colors).drawing,
+            overhang: self.overhang(placed),
         }
     }
 
     /// The consent was given for this drawing and no side reaches further
     /// past the bed than it did then.
-    fn consent_holds(
-        &self,
-        consent: Option<ClipConsent>,
-        svg: &str,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-    ) -> bool {
+    fn consent_holds(&self, consent: Option<ClipConsent>, placed: Placed) -> bool {
         let Some(consent) = consent else {
             return false;
         };
-        let now = self.overhang(svg, x, y, width, height);
+        let now = self.overhang(placed);
         now.iter()
             .zip(consent.overhang)
             .all(|(now, accepted)| *now <= accepted + 0.01)
-            && consent.drawing == drawing_hash(svg)
+            && consent.drawing == processed(placed, self.similar_colors).drawing
     }
 
     /// Consent for the active part as it lies now, whether or not it
     /// reaches past the bed (an engraving on the bed can still be trimmed
     /// for its line shift).
     pub fn consent_now(&self) -> ClipConsent {
-        self.consent(
-            &self.svg,
-            self.x_mm,
-            self.y_mm,
-            self.width_mm,
-            self.height_mm,
-        )
+        self.consent(self.placed())
     }
 
     /// Cutting off at the bed edge is accepted for the active part as it
     /// is now.
     pub fn clips(&self) -> bool {
-        self.consent_holds(
-            self.clip_to_bed,
-            &self.svg,
-            self.x_mm,
-            self.y_mm,
-            self.width_mm,
-            self.height_mm,
-        )
+        self.consent_holds(self.clip_to_bed, self.placed())
     }
 
     /// Cutting off at the bed edge is accepted for `part` as it is now.
     pub fn part_clips(&self, part: &Part) -> bool {
-        self.consent_holds(
-            part.clip_to_bed,
-            &part.svg,
-            part.x_mm,
-            part.y_mm,
-            part.width_mm,
-            part.height_mm,
-        )
+        self.consent_holds(part.clip_to_bed, part.placed())
     }
 
     /// The project is valid and a part with accepted cutting off reaches
     /// past the bed: only what lies on it is processed.
     pub fn cuts_off(&self) -> bool {
         self.validate().is_ok()
-            && self.all_parts().iter().any(|p| {
-                self.part_clips(p)
-                    && !self.fits_bed(&p.svg, p.x_mm, p.y_mm, p.width_mm, p.height_mm)
-            })
+            && self
+                .all_parts()
+                .iter()
+                .any(|p| self.part_clips(p) && !self.fits_bed(p.placed()))
     }
 
     /// `clip_all`: as if cutting off were accepted for every part; otherwise
     /// only for the parts where it was.
     fn validate_placement(&self, clip_all: bool) -> Result<(), ProjectError> {
         self.validate_document()?;
-        let placed = |svg: &str, x: f32, y: f32, width: f32, height: f32, clip: bool| {
+        let lies_well = |placed: Placed, clip: bool| {
             if clip_all || clip {
-                self.touches_bed(svg, x, y, width, height)
+                self.touches_bed(placed)
             } else {
-                self.fits_bed(svg, x, y, width, height)
+                self.fits_bed(placed)
             }
         };
-        if !placed(
-            &self.svg,
-            self.x_mm,
-            self.y_mm,
-            self.width_mm,
-            self.height_mm,
-            !clip_all && self.clips(),
-        ) {
+        if !lies_well(self.placed(), !clip_all && self.clips()) {
             return Err(ProjectError::OutsideBed);
         }
         if self.svg.is_empty() {
@@ -887,14 +869,7 @@ impl Project {
             {
                 return Err(ProjectError::EmptyPart(part.name.clone()));
             }
-            if !placed(
-                &part.svg,
-                part.x_mm,
-                part.y_mm,
-                part.width_mm,
-                part.height_mm,
-                !clip_all && self.part_clips(part),
-            ) {
+            if !lies_well(part.placed(), !clip_all && self.part_clips(part)) {
                 return Err(ProjectError::PartOutsideBed(part.name.clone()));
             }
         }
@@ -902,11 +877,11 @@ impl Project {
     }
 
     /// Like Java (`LaserCutter.checkJob`) only the drawing has to lie on the
-    /// bed, not the whole page.
-    fn fits_bed(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> bool {
-        let [left, top, right, bottom] = content_on_bed(svg, x, y, width, height);
-        x.is_finite()
-            && y.is_finite()
+    /// bed, not the whole page; ignored objects may lie beside it.
+    fn fits_bed(&self, placed: Placed) -> bool {
+        let [left, top, right, bottom] = self.content(placed);
+        placed.x.is_finite()
+            && placed.y.is_finite()
             && left >= -0.001
             && top >= -0.001
             && right <= self.bed_width_mm + 0.001
@@ -914,22 +889,22 @@ impl Project {
     }
 
     /// Part of the drawing lies on the bed (the rest is cut off at its edge).
-    fn touches_bed(&self, svg: &str, x: f32, y: f32, width: f32, height: f32) -> bool {
-        let [left, top, right, bottom] = content_on_bed(svg, x, y, width, height);
-        x.is_finite()
-            && y.is_finite()
+    fn touches_bed(&self, placed: Placed) -> bool {
+        let [left, top, right, bottom] = self.content(placed);
+        placed.x.is_finite()
+            && placed.y.is_finite()
             && left < self.bed_width_mm
             && top < self.bed_height_mm
             && right > 0.0
             && bottom > 0.0
     }
 
-    /// Bed position `[left, top, right, bottom]` (mm) of the drawings of all
-    /// parts together, or `None` without artwork.
+    /// Bed position `[left, top, right, bottom]` (mm) of what is
+    /// processed of all parts together, or `None` without artwork.
     pub fn content_extent(&self) -> Option<[f32; 4]> {
         self.all_parts()
             .iter()
-            .map(|p| content_on_bed(&p.svg, p.x_mm, p.y_mm, p.width_mm, p.height_mm))
+            .map(|p| self.part_content(p))
             .filter(|r| r.iter().all(|v| v.is_finite()))
             .reduce(|a, b| {
                 [
@@ -1384,17 +1359,103 @@ fn validate_part_values(part: &Part) -> Result<(), ProjectError> {
     Ok(())
 }
 
-/// Bed position (mm) of the drawing of a part placed at `x`/`y` with the
-/// given page size: `[left, top, right, bottom]`, see
-/// [`crate::svg::content_fraction`].
-pub fn content_on_bed(svg: &str, x: f32, y: f32, width: f32, height: f32) -> [f32; 4] {
-    let [left, top, right, bottom] = crate::svg::content_fraction(svg);
-    [
-        x + left * width,
-        y + top * height,
-        x + right * width,
-        y + bottom * height,
-    ]
+/// Drawing, assignment and placement of a part: what decides where it is
+/// processed on the bed.
+#[derive(Clone, Copy)]
+struct Placed<'a> {
+    svg: &'a str,
+    steps: &'a [JobStep],
+    ignore_filters: &'a [Vec<Filter>],
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Part {
+    fn placed(&self) -> Placed<'_> {
+        Placed {
+            svg: &self.svg,
+            steps: &self.steps,
+            ignore_filters: &self.ignore_filters,
+            x: self.x_mm,
+            y: self.y_mm,
+            width: self.width_mm,
+            height: self.height_mm,
+        }
+    }
+}
+
+/// What the steps of a part process of its drawing.
+#[derive(Clone, Copy)]
+struct Processed {
+    /// Bounds as fractions of the page, see [`crate::svg::content_fraction`].
+    fraction: [f32; 4],
+    /// Hash of the drawing without the ignored objects.
+    drawing: u64,
+}
+
+/// Objects no step processes are left out, as in the job (see
+/// `ltt::collect_parts`). Without steps, without any assigned object or
+/// when the assignment cannot be read, the whole drawing counts. Asked for
+/// several times per frame, so results are cached.
+fn processed(placed: Placed, similar_colors: bool) -> Processed {
+    use std::hash::{Hash, Hasher};
+    static CACHE: std::sync::Mutex<Vec<(u64, Processed)>> = std::sync::Mutex::new(Vec::new());
+    let of = |svg: &str| Processed {
+        fraction: crate::svg::content_fraction(svg),
+        drawing: drawing_hash(svg),
+    };
+    if placed.steps.is_empty() {
+        return of(placed.svg);
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    placed.svg.hash(&mut hasher);
+    for step in placed.steps {
+        step.objects.hash(&mut hasher);
+        step.rest.hash(&mut hasher);
+        format!("{:?}", step.filters).hash(&mut hasher);
+    }
+    format!("{:?}", placed.ignore_filters).hash(&mut hasher);
+    similar_colors.hash(&mut hasher);
+    let key = hasher.finish();
+    // A panic while holding the lock leaves a valid cache behind.
+    let lock = || {
+        CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((_, found)) = lock().iter().find(|(k, _)| *k == key) {
+        return *found;
+    }
+    let result =
+        processed_drawing(placed, similar_colors).map_or_else(|| of(placed.svg), |svg| of(&svg));
+    let mut cache = lock();
+    if cache.len() >= MAX_PARTS {
+        cache.remove(0);
+    }
+    cache.push((key, result));
+    result
+}
+
+/// The drawing without the objects no step processes; `None` when the whole
+/// drawing counts.
+fn processed_drawing(placed: Placed, similar_colors: bool) -> Option<String> {
+    let selections = crate::mapping::resolve_steps(
+        placed.svg,
+        placed.steps,
+        placed.ignore_filters,
+        similar_colors,
+    )
+    .ok()?;
+    let mut selected: Vec<usize> = selections.into_iter().flatten().collect();
+    selected.sort_unstable();
+    selected.dedup();
+    let count = crate::selection::objects(placed.svg).ok()?.len();
+    if selected.is_empty() || selected.len() == count {
+        return None;
+    }
+    crate::selection::filter(placed.svg, &selected).ok()
 }
 
 #[cfg(test)]
@@ -1561,7 +1622,7 @@ mod tests {
             height_mm: 297.0,
             ..Default::default()
         };
-        let content = content_on_bed(&p.svg, 5.0, 5.0, p.width_mm, p.height_mm);
+        let content = p.content_at(5.0, 5.0);
         let expected = [15.0, 15.0, 35.0, 25.0];
         assert!(
             content
@@ -1580,6 +1641,73 @@ mod tests {
         assert!(p.validate().is_ok());
         p.x_mm = -10.1;
         assert!(p.validate().is_err());
+    }
+    #[test]
+    fn ignored_objects_may_lie_beside_the_bed() {
+        // The outer frame is ignored, only the inner rect is cut.
+        let mut p = Project {
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100"><g><rect width="200" height="100" fill="none" stroke="#0000ff"/><rect x="50" y="40" width="20" height="10" fill="none" stroke="#ff0000"/></g></svg>"##.into(),
+            x_mm: -50.0,
+            y_mm: -40.0,
+            width_mm: 200.0,
+            height_mm: 100.0,
+            ..Default::default()
+        };
+        assert!(p.needs_clipping());
+        // Assigned one by one.
+        let mut step = JobStep::new(Operation::Cut);
+        step.objects = vec![1];
+        p.steps = vec![step.clone()];
+        assert!(p.validate().is_ok(), "{:?}", p.content_extent());
+        assert!(p.bed_overflow().iter().all(|v| *v < 1e-3));
+        // By rules: blue ignored, the rest cut.
+        let mut rules = p.clone();
+        rules.steps[0].objects.clear();
+        rules.steps[0].rest = true;
+        assert!(rules.validate().is_err());
+        rules.ignore_filters = vec![vec![Filter {
+            attribute: crate::mapping::Attribute::Color,
+            value: "#0000ff".into(),
+            compare: false,
+            inverted: false,
+        }]];
+        assert!(rules.validate().is_ok(), "{:?}", rules.content_extent());
+        // The same for a part that is not the active one.
+        let mut other = p.active();
+        other.steps.clear();
+        (other.x_mm, other.y_mm) = (100.0, 100.0);
+        p.add_part(other).unwrap();
+        assert!(p.validate().is_ok());
+        // The rect itself still has to lie on the bed.
+        p.select_part(0);
+        p.x_mm = -50.1;
+        assert!(p.validate().is_err());
+        // Assigned again, the frame counts again.
+        p.x_mm = -50.0;
+        p.steps[0].objects = vec![0, 1];
+        assert!(p.needs_clipping());
+        // Nothing assigned: the whole drawing counts.
+        p.steps[0].objects.clear();
+        assert!(p.validate().is_err());
+    }
+    #[test]
+    fn consent_to_cut_off_ends_when_other_objects_are_processed() {
+        // Both rects reach 10 mm past the left edge; cutting off was only
+        // accepted for the first one.
+        let mut p = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect width="50" height="20"/><rect y="50" width="50" height="20"/></svg>"#.into(),
+            x_mm: -10.0,
+            width_mm: 100.0,
+            height_mm: 100.0,
+            ..Default::default()
+        };
+        let mut step = JobStep::new(Operation::Cut);
+        step.objects = vec![0];
+        p.steps = vec![step];
+        p.accept_clipping();
+        assert!(p.validate().is_ok() && p.cuts_off());
+        p.steps[0].objects = vec![1];
+        assert!(p.needs_clipping());
     }
     #[test]
     fn image_folders_from_project_files_are_local() {

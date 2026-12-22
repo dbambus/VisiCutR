@@ -1019,7 +1019,8 @@ pub fn remove_objects(project: &Project, remove: &[usize]) -> Result<Project, Co
         position = r.end;
     }
     svg.push_str(&project.svg[position..]);
-    result.svg = svg;
+    // The remaining objects stay where they are.
+    result.svg = svg::keep_size(svg, &project.svg);
     let kept: Vec<usize> = (0..nodes.len()).filter(|i| !remove.contains(i)).collect();
     remap(&mut result, |old| {
         kept.iter().position(|k| *k == old).into_iter().collect()
@@ -3039,6 +3040,25 @@ mod tests {
             ..part
         };
         assert!(paste_part(&project, empty, None).is_err());
+    }
+
+    #[test]
+    fn removing_objects_from_a_drawing_without_a_size_moves_nothing() {
+        let project = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="200" height="100"/><rect x="50" y="40" width="20" height="10"/></svg>"#.into(),
+            width_mm: 200.0,
+            height_mm: 100.0,
+            ..Project::default()
+        };
+        let removed = remove_objects(&project, &[0]).unwrap();
+        let content = removed.content_at(0.0, 0.0);
+        assert!(
+            content
+                .iter()
+                .zip([50.0, 40.0, 70.0, 50.0])
+                .all(|(a, b)| (a - b).abs() < 1e-3),
+            "{content:?}"
+        );
     }
 
     #[test]

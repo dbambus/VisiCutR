@@ -69,7 +69,7 @@ pub enum AssignmentMode {
 }
 
 impl AssignmentMode {
-    pub const ALL: [AssignmentMode; 3] = [Self::Whole, Self::Objects, Self::Rules];
+    pub const ALL: [AssignmentMode; 3] = [Self::Rules, Self::Whole, Self::Objects];
     pub fn title(self) -> &'static str {
         match self {
             Self::Whole => tr("Gesamt"),
@@ -216,6 +216,23 @@ pub fn set_mode(
         }
         AssignmentMode::Rules => apply_predefined(library, project, template),
     }
+}
+
+/// Objects no rule selects and no ignore rule excludes: they are not lasered.
+fn unmatched(project: &Project) -> usize {
+    if assignment_mode(project) != AssignmentMode::Rules || project.steps.iter().any(|s| s.rest) {
+        return 0;
+    }
+    // A step for the rest would get exactly these.
+    let mut probe = project.clone();
+    probe.steps.push(JobStep {
+        rest: true,
+        ..JobStep::new(Operation::Cut)
+    });
+    mapping::resolve(&probe)
+        .ok()
+        .and_then(|mut s| s.pop())
+        .map_or(0, |rest| rest.len())
 }
 
 /// The operation an object is assigned to in the individual mode.
@@ -920,6 +937,8 @@ struct ObjectRow {
 }
 
 type Selections = Result<Vec<Vec<usize>>, String>;
+/// Wovon die Treffer abhängen: Schritte, Ignorierregeln, ähnliche Farben.
+type RuleKey = (Vec<JobStep>, Vec<Vec<Filter>>, bool);
 
 /// Per-document data that is expensive to compute every frame.
 #[derive(Default)]
@@ -928,7 +947,9 @@ struct Document {
     objects: Vec<ObjectRow>,
     values: Vec<(Attribute, ValueCounts)>,
     error: Option<String>,
-    resolved: Option<(Vec<JobStep>, Vec<Vec<Filter>>, Selections)>,
+    resolved: Option<(RuleKey, Selections)>,
+    /// Objekte ohne Regel, passend zu `resolved`.
+    unmatched: usize,
 }
 
 impl Document {
@@ -980,16 +1001,22 @@ impl Document {
 
     /// Objects per step, recomputed when the steps or ignore rules change.
     fn selections(&mut self, project: &Project) -> Selections {
-        let fresh = matches!(&self.resolved, Some((steps, ignore, _))
-            if *steps == project.steps && *ignore == project.ignore_filters);
+        let fresh = matches!(&self.resolved, Some(((steps, ignore, similar), _))
+            if *steps == project.steps
+                && *ignore == project.ignore_filters
+                && *similar == project.similar_colors);
         if !fresh {
             self.resolved = Some((
-                project.steps.clone(),
-                project.ignore_filters.clone(),
+                (
+                    project.steps.clone(),
+                    project.ignore_filters.clone(),
+                    project.similar_colors,
+                ),
                 mapping::resolve(project).map_err(String::from),
             ));
+            self.unmatched = unmatched(project);
         }
-        self.resolved.as_ref().expect("eben berechnet").2.clone()
+        self.resolved.as_ref().expect("eben berechnet").1.clone()
     }
 }
 
@@ -1980,6 +2007,15 @@ impl JobUi {
         apply_step_preset(self.active(), project, index);
     }
 
+    /// Neu geladene Zeichnungen beginnen mit „Regeln“ (Standardvorlage),
+    /// wenn die Datei keine eigene Zuordnung mitbringt.
+    pub fn start_with_rules(&self, project: &mut Project) {
+        if !project.svg.is_empty() && project.steps.is_empty() {
+            let template = self.templates.default_template();
+            set_mode(self.active(), project, AssignmentMode::Rules, 0, &template);
+        }
+    }
+
     /// Opens the material library editor (also from the menu, Ctrl+Shift+M).
     pub fn open_library(&mut self) {
         if self.editor.is_none() {
@@ -1998,7 +2034,10 @@ impl JobUi {
             // Andere Objekte: die alte Auswahl passt nicht mehr.
             self.clear_object_selection();
         }
-        let rules = assignment_mode(project) == AssignmentMode::Rules;
+        // Ohne Zeichnung gibt es noch nichts zuzuordnen; die nächste beginnt
+        // mit „Regeln“.
+        let empty = project.svg.is_empty();
+        let rules = empty || assignment_mode(project) == AssignmentMode::Rules;
         let help = |ui: &mut egui::Ui| {
             if rules {
                 crate::form::help(ui, rules_help);
@@ -2014,12 +2053,14 @@ impl JobUi {
                     ),
                 );
             }
-            let mode = assignment_mode(project);
+            let mode = if empty {
+                AssignmentMode::Rules
+            } else {
+                assignment_mode(project)
+            };
             let options = AssignmentMode::ALL.map(|m| (m, m.title()));
             let chosen = ui
-                .add_enabled_ui(!project.svg.is_empty(), |ui| {
-                    crate::form::segmented(ui, mode, &options)
-                })
+                .add_enabled_ui(!empty, |ui| crate::form::segmented(ui, mode, &options))
                 .inner;
             if let Some(candidate) = chosen {
                 let count = self.document.objects.len();
@@ -2033,6 +2074,9 @@ impl JobUi {
                 AssignmentMode::Objects => self.objects(ui, project, dirty),
             }
         });
+        if empty {
+            return;
+        }
         match assignment_mode(project) {
             AssignmentMode::Whole => {
                 crate::form::section(ui, tr("Bearbeitung · gesamtes Motiv"), |ui| {
@@ -2426,6 +2470,23 @@ impl JobUi {
         let selections = self.document.selections(project);
         if let Err(e) = &selections {
             ui.colored_label(WARNING, e);
+        }
+        if self.document.unmatched > 0 {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(14, 0))
+                .show(ui, |ui| {
+                    let text = if self.document.unmatched == 1 {
+                        tr("⚠ 1 Objekt passt zu keiner Regel und wird nicht gelasert.").to_owned()
+                    } else {
+                        tr!(
+                            "⚠ {count} Objekte passen zu keiner Regel und werden nicht gelasert.",
+                            count = self.document.unmatched
+                        )
+                    };
+                    ui.colored_label(WARNING, text).on_hover_text(tr(
+                        "Bedingungen anpassen, in einem Schritt „Rest: alle übrigen Objekte“ wählen oder auf „Gesamt“ umschalten.",
+                    ));
+                });
         }
         let mut edits = StepEdits::default();
         let mut store = None;
@@ -3258,6 +3319,37 @@ mod tests {
         let mut whole = project();
         assert_eq!(apply_presets(&library, &mut whole), 1);
         assert_eq!((whole.power_percent, whole.passes), (30.0, 1));
+    }
+
+    #[test]
+    fn unmatched_objects_are_counted_without_ignored_ones() {
+        let mut p = project();
+        p.svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10">
+            <path d="M0 0H5" stroke="#ff0000"/><path d="M0 1H5" stroke="#000000"/>
+            <path d="M0 2H5" stroke="#000000"/><path d="M0 3H5" stroke="#ff00ff"/></svg>"##
+            .into();
+        assert_eq!(unmatched(&p), 0);
+        let mut ui = JobUi::bundled();
+        ui.start_with_rules(&mut p);
+        assert_eq!(assignment_mode(&p), AssignmentMode::Rules);
+        assert_eq!(unmatched(&p), 3);
+        ui.document.refresh(&p.svg);
+        ui.document.selections(&p).unwrap();
+        assert_eq!(ui.document.unmatched, 3);
+        p.ignore_filters = vec![vec![Filter {
+            attribute: Attribute::Color,
+            value: "#ff00ff".into(),
+            compare: false,
+            inverted: false,
+        }]];
+        assert_eq!(unmatched(&p), 2);
+        p.steps[2].filters = None;
+        p.steps[2].rest = true;
+        assert_eq!(unmatched(&p), 0);
+        // An assignment from the file or the user stays.
+        let steps = p.steps.clone();
+        ui.start_with_rules(&mut p);
+        assert_eq!(p.steps, steps);
     }
 
     #[test]

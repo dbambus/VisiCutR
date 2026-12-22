@@ -1868,15 +1868,15 @@ impl VisiCutR {
         self.project.part_parametric = imported.parametric;
         // Ein VisiCut-Projekt (PLF) ist auf den Bettursprung bezogen, nicht
         // auf die Lage des vorigen Motivs.
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("plf"))
-        {
+        if brings_assignment(path) {
             (self.project.x_mm, self.project.y_mm) = (0.0, 0.0);
         }
         // Ein zugeschnittenes Projektteil liegt dort, wo es im Projekt lag.
         self.project.x_mm += imported.offset_mm[0] as f32;
         self.project.y_mm += imported.offset_mm[1] as f32;
+        if !brings_assignment(path) {
+            self.jobs.start_with_rules(&mut self.project);
+        }
         if !imported.extra_parts.is_empty() {
             visicut_core::compose::add_extra_parts(&mut self.project, imported.extra_parts)?;
             (self.textures.active, self.textures.parts) = self.textures_for(ctx, &self.project)?;
@@ -2132,8 +2132,17 @@ impl VisiCutR {
                 rest,
                 self.fit_policy == Some(true),
             ) {
-                Ok((project, more)) => {
+                Ok((mut project, more)) => {
                     notes.extend(more);
+                    let active = project.active_part;
+                    for index in before..project.part_count() {
+                        project.select_part(index);
+                        let source = project.part_source_file.as_deref();
+                        if !source.is_some_and(|file| brings_assignment(Path::new(file))) {
+                            self.jobs.start_with_rules(&mut project);
+                        }
+                    }
+                    project.select_part(active);
                     self.apply_composed(ctx, project, Vec::new());
                     let added = self.project.part_count().saturating_sub(before);
                     if added < rest.len() {
@@ -2278,6 +2287,7 @@ impl VisiCutR {
                     Vec::new(),
                 )
                 .map(|()| {
+                    self.jobs.start_with_rules(&mut self.project);
                     self.messages.status =
                         tr("Beispiel geöffnet. Material und Bearbeitung auswählen.").into();
                 }),
@@ -6287,6 +6297,13 @@ fn color_image(pixmap: resvg::tiny_skia::Pixmap) -> egui::ColorImage {
         }
     }
     egui::ColorImage::from_rgba_unmultiplied(size, &pixels)
+}
+
+/// VisiCut-Projekte (PLF) bringen ihre Zuordnung mit; ohne Schritte ist
+/// dort das ganze Motiv gemeint.
+fn brings_assignment(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("plf"))
 }
 
 fn file_name(path: &Path) -> String {

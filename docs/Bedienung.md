@@ -65,8 +65,12 @@
    wird direkt als LTT-Prozentwert übertragen (zulässig: 0,1–100 %).
    Bei fehlendem oder deaktiviertem Profil bleiben die Parameter manuell.
    **Eigenes Material …** erlaubt eine eigene Bezeichnung und Stärke.
-4. Unter **Objektzuordnung** zwischen **Gesamt**, **Einzeln** und **Regeln**
-   wählen. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
+4. Unter **Objektzuordnung** zwischen **Regeln**, **Gesamt** und **Einzeln**
+   wählen. Geöffnete und hinzugefügte Dateien beginnen mit **Regeln** und der
+   Standardvorlage (Rot schneiden, Blau gravieren, Grün markieren);
+   VisiCut-Projekte (PLF) behalten ihre eigene Zuordnung. Objekte, die zu
+   keiner Regel passen, etwa schwarze Linien, werden nicht gelasert; ein
+   Hinweis über den Schritten nennt ihre Anzahl. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
    (blau), **3D-Gravur** (orange), **Markieren** (grün) oder **Ignorieren**
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert

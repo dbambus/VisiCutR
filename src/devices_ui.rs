@@ -235,6 +235,14 @@ impl DeviceUi {
         self.camera_image.clone()
     }
 
+    /// Eingeblendetes Kamerabild als Textur, sobald eines geladen ist.
+    pub fn camera_picture(&self) -> Option<egui::TextureId> {
+        self.camera
+            .as_ref()
+            .filter(|_| self.show_camera)
+            .map(|texture| texture.id())
+    }
+
     /// Blendet das Kamerabild ein (lädt es, falls nötig).
     pub fn show_camera(&mut self, project: &Project) {
         if !self.show_camera {
@@ -367,17 +375,17 @@ impl DeviceUi {
 
     /// Paints the camera picture on the bed; returns whether it covers it.
     pub fn paint_camera(&self, painter: &egui::Painter, bed: Rect) -> bool {
-        match (&self.camera, self.show_camera) {
-            (Some(texture), true) => {
+        match self.camera_picture() {
+            Some(picture) => {
                 painter.image(
-                    texture.id(),
+                    picture,
                     bed,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 

@@ -17,6 +17,16 @@ use visicut_core::{
 pub enum Action {
     Send,
     Export,
+    ToggleCamera,
+    RefreshCamera,
+}
+
+/// Kamera des gewählten Lasercutters, wie sie auch die Arbeitsfläche zeigt.
+pub struct Camera {
+    pub shown: bool,
+    pub loading: bool,
+    /// Auf das Bett entzerrtes Bild, wenn eingeblendet und geladen.
+    pub picture: Option<egui::TextureId>,
 }
 
 const SPEEDS: [f64; 5] = [1.0, 5.0, 10.0, 25.0, 100.0];
@@ -257,6 +267,7 @@ impl PreviewUi {
         project: &Project,
         status: &mut String,
         send_enabled: bool,
+        camera: Option<&Camera>,
     ) -> Option<Action> {
         let mut action = None;
         let mut recompute = false;
@@ -327,7 +338,13 @@ impl PreviewUi {
                     .fill(crate::form::CANVAS)
                     .inner_margin(16.0),
             )
-            .show_inside(ui, |ui| simulation(ui, ready, project, &mut self.playback));
+            .show_inside(ui, |ui| {
+                if let Some(camera) = camera {
+                    action = camera_bar(ui, camera).or(action.take());
+                }
+                let picture = camera.and_then(|c| c.picture);
+                simulation(ui, ready, project, &mut self.playback, picture);
+            });
         recompute |= self.single_job != before;
         if recompute {
             self.request(ui.ctx(), project, status);
@@ -981,7 +998,40 @@ fn job_split(ui: &mut egui::Ui, single_job: &mut bool, jobs: usize) {
     );
 }
 
-fn simulation(ui: &mut egui::Ui, ready: &Ready, project: &Project, playback: &mut Playback) {
+/// Schalter „Kamerabild anzeigen“ und ⟳ über der Simulation, rechts wie in
+/// der Leiste über der Arbeitsfläche.
+fn camera_bar(ui: &mut egui::Ui, camera: &Camera) -> Option<Action> {
+    let mut action = None;
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if camera.loading {
+                ui.spinner();
+            } else if camera.shown
+                && ui
+                    .button("⟳")
+                    .on_hover_text(tr("Kamerabild aktualisieren"))
+                    .clicked()
+            {
+                action = Some(Action::RefreshCamera);
+            }
+            let toggle = egui::Button::new(tr("Kamerabild anzeigen")).selected(camera.shown);
+            if ui.add(toggle).clicked() {
+                action = Some(Action::ToggleCamera);
+            }
+        },
+    );
+    action
+}
+
+fn simulation(
+    ui: &mut egui::Ui,
+    ready: &Ready,
+    project: &Project,
+    playback: &mut Playback,
+    camera: Option<egui::TextureId>,
+) {
     let total = ready.job.estimated_seconds;
     playback.tick(ui.input(|i| i.time), total);
     let width = ui.available_width().max(320.0);
@@ -996,6 +1046,7 @@ fn simulation(ui: &mut egui::Ui, ready: &Ready, project: &Project, playback: &mu
         project,
         frame.as_ref(),
         playback.seconds,
+        camera,
     );
     ui.horizontal(|ui| {
         let now = ui.input(|i| i.time);
@@ -1110,9 +1161,17 @@ fn paint_simulation(
     project: &Project,
     frame: Option<&Frame>,
     seconds: f64,
+    camera: Option<egui::TextureId>,
 ) {
     let view = View::new(rect, viewport(project, ready.motion_bounds));
-    paint_bed(painter, rect, &view, project, ready.preview.as_ref());
+    paint_bed(
+        painter,
+        rect,
+        &view,
+        project,
+        ready.preview.as_ref(),
+        camera,
+    );
     let Some(frame) = frame else {
         return;
     };
@@ -1150,13 +1209,15 @@ fn paint_simulation(
     paint_laser_head(painter, rect, view.pos(frame.position));
 }
 
-/// Hintergrund, Arbeitsfläche und blass die geplante Bearbeitung.
+/// Hintergrund, Arbeitsfläche (mit Kamerabild) und blass die geplante
+/// Bearbeitung.
 fn paint_bed(
     painter: &egui::Painter,
     rect: Rect,
     view: &View,
     project: &Project,
     preview: Option<&egui::TextureHandle>,
+    camera: Option<egui::TextureId>,
 ) {
     painter.rect_filled(rect, 0.0, Color32::from_gray(232));
     let bed = view.rect([
@@ -1166,6 +1227,9 @@ fn paint_bed(
         project.bed_height_mm as f64,
     ]);
     painter.rect_filled(bed, 0.0, Color32::WHITE);
+    if let Some(picture) = camera {
+        painter.image(picture, bed, full_uv(), Color32::WHITE);
+    }
     painter.rect_stroke(
         bed,
         0.0,
@@ -1174,13 +1238,20 @@ fn paint_bed(
     );
     // The job preview covers all parts.
     let artwork = view.rect(project.bounds().map(f64::from));
-    // Planned processing, faint.
+    // Planned processing, faint; on the photo stronger and on a light veil
+    // (as on the work area) so thin lines stay readable.
+    let opacity = if camera.is_some() {
+        painter.rect_filled(artwork, 0.0, Color32::from_white_alpha(120));
+        0.6
+    } else {
+        0.22
+    };
     if let Some(texture) = preview {
         painter.image(
             texture.id(),
             artwork,
             full_uv(),
-            Color32::WHITE.gamma_multiply(0.22),
+            Color32::WHITE.gamma_multiply(opacity),
         );
     }
 }

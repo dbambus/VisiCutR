@@ -40,6 +40,8 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   weiter verfolgt.
 - **Kamera** (⌘K): Das Foto der Kamera-URL wird über die Homographie der
   Kalibrierung entzerrt und unter das Arbeitsbett gelegt (⇧⌘K aktualisiert).
+  Eingeblendet erscheint es auch im Reiter „Vorschau“ unter der Simulation;
+  der Schalter **Kamerabild anzeigen** und ⟳ stehen dort ebenfalls.
   Das FAU-Kamerabild ist nur im FAU-Netz erreichbar.
 - **Kamera-Einstellungen** (Einstellungen → Lasercutter → Kamera, aufgebaut
   wie VisiCuts Dialog): **Suchen** neben der Kamera-URL findet VisiCam-Kameras

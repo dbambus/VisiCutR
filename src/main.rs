@@ -6823,17 +6823,28 @@ impl VisiCutR {
         commands
     }
 
-    /// Reiter „Vorschau“; liefert „Senden“ oder „Exportieren“.
+    /// Reiter „Vorschau“; liefert „Senden“, „Exportieren“ oder die
+    /// Kamerabefehle.
     fn preview_page(&mut self, ctx: &egui::Context, send_enabled: bool) -> Option<Command> {
+        let camera = self.devices.has_camera().then(|| preview_ui::Camera {
+            shown: self.devices.camera_shown(),
+            loading: self.devices.camera_loading(),
+            picture: self.devices.camera_picture(),
+        });
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0.0))
             .show(ctx, |ui| {
-                match self
-                    .preview
-                    .page(ui, &self.project, &mut self.messages.status, send_enabled)
-                {
+                match self.preview.page(
+                    ui,
+                    &self.project,
+                    &mut self.messages.status,
+                    send_enabled,
+                    camera.as_ref(),
+                ) {
                     Some(preview_ui::Action::Send) => Some(Command::Send),
                     Some(preview_ui::Action::Export) => Some(Command::Export),
+                    Some(preview_ui::Action::ToggleCamera) => Some(Command::ToggleCamera),
+                    Some(preview_ui::Action::RefreshCamera) => Some(Command::RefreshCamera),
                     None => None,
                 }
             })

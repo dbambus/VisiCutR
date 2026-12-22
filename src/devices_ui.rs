@@ -1204,7 +1204,7 @@ fn machine_rows(ui: &mut egui::Ui, machine: &mut MachineSettings) -> bool {
                 for (row, values) in machine.engrave_shift.chunks_mut(5).enumerate() {
                     for (i, value) in values.iter_mut().enumerate() {
                         ui.label(format!("{} %", (row * 5 + i + 1) * 10));
-                        ui.add(egui::DragValue::new(value).range(-400.0..=400.0).speed(1.0));
+                        ui.add(crate::form::number(value).range(-400.0..=400.0).speed(1.0));
                     }
                     ui.end_row();
                 }
@@ -1218,7 +1218,7 @@ fn machine_rows(ui: &mut egui::Ui, machine: &mut MachineSettings) -> bool {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.add(
-                egui::DragValue::new(&mut machine.curve_acceleration_mm_s2)
+                crate::form::number(&mut machine.curve_acceleration_mm_s2)
                     .range(500.0..=5000.0)
                     .suffix(" mm/s²"),
             );
@@ -1246,7 +1246,7 @@ fn machine_rows(ui: &mut egui::Ui, machine: &mut MachineSettings) -> bool {
     top_label(ui, pierce_delay);
     ui.vertical(|ui| {
         ui.add(
-            egui::DragValue::new(&mut machine.pierce_delay_ms)
+            crate::form::number(&mut machine.pierce_delay_ms)
                 .range(0.0..=1000.0)
                 .suffix(" ms"),
         );
@@ -1288,7 +1288,7 @@ fn shift_test_window(
             ui.horizontal(|ui| {
                 ui.label(tr("Leistung"));
                 ui.add(
-                    egui::DragValue::new(&mut test.power)
+                    crate::form::number(&mut test.power)
                         .range(1.0..=100.0)
                         .suffix(" %"),
                 );
@@ -1633,11 +1633,11 @@ fn points_table(ui: &mut egui::Ui, c: &mut Calibration) {
                 }
                 ui.add_sized(
                     [72.0, height],
-                    egui::DragValue::new(&mut r[0]).range(0.0..=1000.0),
+                    crate::form::number(&mut r[0]).range(0.0..=1000.0),
                 );
                 ui.add_sized(
                     [72.0, height],
-                    egui::DragValue::new(&mut r[1]).range(0.0..=600.0),
+                    crate::form::number(&mut r[1]).range(0.0..=600.0),
                 );
                 ui.end_row();
             }

@@ -126,7 +126,7 @@ impl VectorizeUi {
                 ui.horizontal(|ui| {
                     ui.label(tr("Breite"));
                     ui.add(
-                        egui::DragValue::new(&mut self.width_mm)
+                        crate::form::number(&mut self.width_mm)
                             .range(1.0..=10000.0)
                             .speed(0.5)
                             .suffix(" mm"),

@@ -3,7 +3,73 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
-## Unveröffentlicht
+## 1.0.6 – 22.12.2026
+
+Winkelring zum Drehen, laufendes Kamerabild, Kamerabild in der Vorschau
+und Dezimalkomma in allen Zahlenfeldern.
+
+- **Drehen mit Winkelring:** „Drehen“ in der Objektleiste oder ein Klick
+  auf den runden Anfasser zeigt einen Winkelring um das Motiv, wie in Bambu
+  Studio. Ziehen rastet innen an den Ankerstrichen alle 45°, an der Skala
+  und außen alle 5°, mit Umschalt alle 15°. Andere Winkel lassen sich
+  eintippen. Der Winkel gilt gegenüber der ursprünglichen Zeichnung; 0°
+  stellt sie wieder gerade.
+- **Drehen per Tastatur:** ⌘, und ⌘. (Strg+, und Strg+.) drehen um 90° nach
+  links und rechts. Die Einstellungen öffnen sich dafür jetzt mit ⌘E
+  (Strg+E).
+- **Drehpunkt:** Gedreht wird um die Mitte dessen, was bearbeitet wird.
+  Ignorierte Objekte und leere Ränder zählen nicht mehr.
+- **Projekte mit gedrehten Teilen** speichern den Winkel. VisiCutR 1.0.5
+  und älter öffnen solche Projekte nicht.
+- **Laufendes Kamerabild:** Liefert die Kamera-URL einen MJPEG-Stream, läuft
+  das Bild von selbst. Einzelbilder lädt der Schalter „Automatisch
+  aktualisieren“ mit einstellbarer Pause nach. Bei neuen Geräten ist er an
+  (alle 1000 ms), eingerichtete Geräte behalten ihre Einstellung.
+- **Kamerabild in der Vorschau:** Ist das Kamerabild eingeblendet, liegt es
+  auch im Reiter „Vorschau“ auf dem Bett, unter der Simulation.
+- **Dezimalkomma:** Zahlenfelder nehmen Punkt und Komma an. Bisher wurde
+  „0,5“ verworfen.
+- **Verschieben bis an den Bettrand:** Ignorierte Objekte zählen nicht mehr
+  zur Bettgrenze. Das gilt auch für die Bettprüfung, das Skalieren auf den
+  Bauraum und die Randhinweise für Gravuren.
+- **Senden am Bettrand:** Schnitte genau an der Bettkante wurden durch
+  Rundung oft als „außerhalb des Arbeitsbetts“ abgelehnt.
+- **SVGs ohne Größenangabe:** Die Seite behält ihre Größe, wenn Objekte
+  ignoriert oder gelöscht werden. Die übrigen Objekte wurden sonst
+  verschoben und gestreckt.
+
+## 1.0.5 – 09.12.2026
+
+PDF-Seitenwahl, Nesting über alle Dateien, Mehrfachauswahl bei der
+Objektzuordnung, neue Kamera im FAU FabLab und Korrekturen aus dem Audit
+von 1.0.4.
+
+- **PDF-Import mit Seitenwahl:** Bei PDF-Dateien mit mehreren Seiten
+  fragt ein Dialog, welche Seite importiert wird, und zeigt jede Seite als
+  Vorschau mit ihrer Größe in mm. Die Wahl gilt für die Sitzung, auch beim
+  Neu laden. Eine Seite, an der die Vorschau scheitert, bleibt ohne Bild;
+  die übrigen werden trotzdem gezeigt.
+- **Nesting über alle geladenen Dateien:** Das Nesting ordnet alle
+  geöffneten Dateien gemeinsam an, nicht nur das gewählte Teil. Jede Datei
+  wird dabei als Ganzes platziert, ihre Objekte behalten ihre Anordnung.
+  Eine einzelne Datei wird weiter Objekt für Objekt verschachtelt.
+  Standardmäßig bleibt 1 mm Abstand zwischen den Teilen.
+- **Mehrere Objekte gemeinsam zuordnen:** In der Objektzuordnung
+  „Einzeln“ lassen sich mehrere Objekte wählen, in der Liste (Klick,
+  ⌘/Strg-Klick, Shift-Klick) oder direkt auf der Arbeitsfläche. Die
+  Zuordnung gilt dann für alle gewählten Objekte.
+- **Kamera im FAU FabLab:** Das mitgelieferte Gerät nutzt die neue
+  Kamera-Adresse und die Kalibrierung der Raspberry Pi Camera v3. Bereits
+  eingerichtete Geräte behalten ihre eigenen Einstellungen.
+- **PDF-Import drehte sich im Kreis:** Nach der Seitenwahl und „Alles
+  importieren“ oder „Nur Zeichenfläche“ fragte der Import erneut nach der
+  Seite und danach wieder nach dem Überstand.
+- **Verschieben:** Ausgeblendete Teile einer Zeichnung (z. B. eine
+  Bildunterschrift neben einer PDF-Seite bei „Nur Zeichenfläche“) zählen
+  nicht mehr zur Größe. Das Motiv ließ sich sonst nicht bis an den
+  Ursprung schieben.
+- **Seitenleiste:** Lange Dateinamen werden mit „…“ gekürzt und
+  verbreitern die Leiste nicht mehr.
 
 - **„Bad length“ am Laser ohne „Alles in eine Datei“:** Bei mehreren
   Aufträgen kam die Verbindung für den zweiten, während der Laser den

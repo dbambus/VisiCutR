@@ -674,6 +674,64 @@ pub fn fonts() -> Arc<fontdb::Database> {
         .clone()
 }
 
+/// `edited` is `original` with objects taken out. Without `viewBox` and
+/// with a missing or percent `width` or `height`, usvg takes the bounds of
+/// the objects as the page, so the remaining ones would be moved and
+/// stretched over the part. Such a drawing gets the original's size.
+pub(crate) fn keep_size(edited: String, original: &str) -> String {
+    let attributes = page_size_from_objects(&edited)
+        .then(|| usvg::Tree::from_str(original, &options()).ok())
+        .flatten()
+        .map(|tree| tree.size())
+        .map(|size| format!(" width=\"{}\" height=\"{}\"", size.width(), size.height()));
+    let Some(attributes) = attributes else {
+        return edited;
+    };
+    replace_root_size(&edited, &attributes).unwrap_or(edited)
+}
+
+/// The page of the drawing depends on its objects, see [`keep_size`].
+fn page_size_from_objects(source: &str) -> bool {
+    let Ok(document) = usvg::roxmltree::Document::parse(source) else {
+        return false;
+    };
+    let root = document.root_element();
+    let view_box = root.attribute("viewBox").is_some_and(|v| {
+        let numbers: Vec<f32> = v
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|t| t.parse().ok())
+            .collect();
+        matches!(numbers[..], [_, _, w, h] if w > 0.0 && h > 0.0)
+    });
+    let relative = |name| {
+        root.attribute(name)
+            .is_none_or(|v: &str| v.trim().ends_with('%'))
+    };
+    !view_box && (relative("width") || relative("height"))
+}
+
+/// The document with `attributes` instead of `width` and `height` in its
+/// root element.
+fn replace_root_size(source: &str, attributes: &str) -> Option<String> {
+    let document = usvg::roxmltree::Document::parse(source).ok()?;
+    let root = document.root_element();
+    let start = root.range().start;
+    let name_end =
+        start + source[start..].find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
+    let mut cuts: Vec<_> = root
+        .attributes()
+        .filter(|a| a.namespace().is_none() && matches!(a.name(), "width" | "height"))
+        .map(|a| a.range())
+        .collect();
+    cuts.sort_by_key(|r| std::cmp::Reverse(r.start));
+    let mut result = source.to_owned();
+    for cut in cuts {
+        result.replace_range(cut, "");
+    }
+    result.insert_str(name_end, attributes);
+    Some(result)
+}
+
 /// Size of the document in mm, as VisiCut's SVG importer sees it
 /// (`determineResolution`, `determineTransformation`): width and height in
 /// absolute units together with a viewBox are exact; user units (px,
@@ -935,8 +993,8 @@ fn sub_svg(data: &[u8]) -> Option<usvg::ImageKind> {
         .map(usvg::ImageKind::SVG)
 }
 
-/// Bounding box of the drawing without stroke widths as fractions of the
-/// page, `[left, top, right, bottom]`; the whole page `[0, 0, 1, 1]` for
+/// Bounding box of what is drawn (without stroke widths, clip paths
+/// applied) as fractions of the page, `[left, top, right, bottom]`; the whole page `[0, 0, 1, 1]` for
 /// documents without content or that cannot be read. The placement is
 /// checked every frame, so results are cached by document content.
 pub fn content_fraction(source: &str) -> [f32; 4] {
@@ -979,7 +1037,9 @@ fn measure_content(source: &str) -> Option<[f32; 4]> {
     if !tree.root().has_children() {
         return None;
     }
-    let bbox = tree.root().abs_bounding_box();
+    // Clipped away parts do not count: PDF diagrams often draw curves far
+    // past the page and clip them to the plot area.
+    let bbox = visible_union(tree.root(), &|node| Some(node.abs_bounding_box()))?;
     Some([
         bbox.left() / size.width(),
         bbox.top() / size.height(),
@@ -1049,6 +1109,20 @@ mod tests {
         let [w, h] = super::natural_size_mm(svg).unwrap();
         assert!((w - 50.0).abs() < 0.01 && (h - 20.0).abs() < 0.01);
         assert!(super::natural_size_mm("kein svg").is_none());
+    }
+
+    #[test]
+    fn content_fraction_leaves_out_what_a_clip_path_hides() {
+        // Like a PDF diagram: the curve reaches far past the page and is
+        // clipped to the plot area. The page could otherwise not be moved
+        // to the bed's origin.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><clipPath id="c"><rect x="20" y="30" width="40" height="20"/></clipPath><g clip-path="url(#c)"><path d="M -500 -300 L 600 400" stroke="black"/></g></svg>"#;
+        let f = super::content_fraction(svg);
+        let want = [0.2, 0.3, 0.6, 0.5];
+        assert!(
+            f.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+            "{f:?}"
+        );
     }
 
     #[test]

@@ -35,8 +35,8 @@ Auf der Arbeitsfläche hat das gewählte Teil Anfasser wie in VisiCut: Ecken
 und Kantenmitten ändern die Größe, die gegenüberliegende Seite bleibt stehen
 (die Kette bei B/H hält das Seitenverhältnis, Umschalt kehrt das beim Ziehen
 um). Der Kreis über der Mitte (bei wenig Platz darunter) dreht das Motiv um
-seine Mitte; beim Ziehen zeigt eine Vorschau den Winkel, Umschalt rastet in
-15°-Schritten ein, ⌘Z widerruft die Drehung.
+seine Mitte (ohne ignorierte Objekte); beim Ziehen zeigt eine Vorschau den
+Winkel, Umschalt rastet in 15°-Schritten ein, ⌘Z widerruft die Drehung.
 Der **Rechtsklick auf das Motiv** bietet Duplizieren, Kopien im Raster,
 Nesting, Drehen, Spiegeln, Zentrieren und Löschen. **Entf** (macOS ⌫ und
 ⌘⌫) löscht das Motiv, sobald das Arbeitsbett aktiv ist; einzelne Objekte

@@ -280,12 +280,14 @@ impl RemnantUi {
             } else if image.is_none() {
                 ui.label(tr("Noch kein Kamerabild"));
             }
-            if ui
-                .add_enabled(
-                    !devices.camera_loading(),
-                    egui::Button::new(tr("Kamerabild aktualisieren")),
-                )
-                .clicked()
+            // Läuft das Bild von selbst, ist es ohnehin aktuell.
+            if !devices.camera_automatic()
+                && ui
+                    .add_enabled(
+                        !devices.camera_loading(),
+                        egui::Button::new(tr("Kamerabild aktualisieren")),
+                    )
+                    .clicked()
             {
                 devices.show_camera(project);
                 devices.refresh_camera(project);
@@ -383,7 +385,7 @@ impl RemnantUi {
                            suffix: &str| {
                     ui.label(label).on_hover_text(help);
                     ui.add(
-                        egui::DragValue::new(value)
+                        crate::form::number(value)
                             .range(range)
                             .speed(0.1)
                             .suffix(suffix),

@@ -3,6 +3,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use visicut_core::{
     camera,
+    camera_stream::{Stream, is_stream_url},
     device::{self, CameraCalibration, DeviceStore, LaserDevice},
     project::{
         FIRMWARE_CURVE_ACCELERATION, LIBLASERCUT_CURVE_ACCELERATION, MachineSettings, Project,
@@ -20,18 +21,24 @@ fn camera_login_help() -> &'static str {
 /// Tooltip der Kamera-Aktualisierung.
 fn camera_refresh_help() -> &'static str {
     tr(
-        "Pause zwischen zwei Kamerabildern, solange das Kamerabild eingeblendet ist (VisiCut „Zeiten (ms) Kamera“), mindestens 50 ms. 0: nur beim Einblenden und mit „Kamerabild aktualisieren“.",
+        "Holt laufend ein neues Bild, solange das Kamerabild eingeblendet ist (VisiCut „Zeiten (ms) Kamera“). Pause zwischen zwei Bildern: mindestens 50 ms. Aus: nur beim Einblenden und mit „Kamerabild aktualisieren“.",
     )
 }
 
-type Pending = Receiver<Result<image::RgbaImage, String>>;
+type Pending<T = image::RgbaImage> = Receiver<Result<T, String>>;
 type Download = Receiver<Result<visicut_core::lab::LabSettings, String>>;
 
 /// Arbeitsbett des LTT iLaser 4000 in mm. Die Geräteimporte lehnen andere
 /// Maße ab, deshalb legt das Gerät die Bettgröße fest (wie macOS).
 pub const BED_MM: [f32; 2] = [1000.0, 600.0];
 
-fn spawn(work: impl FnOnce() -> Result<image::RgbaImage, String> + Send + 'static) -> Pending {
+/// Kürzester Abstand zweier Bilder eines Kamera-Streams; mehr würde nur den
+/// Rechner beschäftigen.
+const STREAM_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn spawn<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Pending<T> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
@@ -40,10 +47,7 @@ fn spawn(work: impl FnOnce() -> Result<image::RgbaImage, String> + Send + 'stati
 }
 
 /// Polls background work; `None` while it is still running.
-fn poll(
-    pending: &mut Option<Pending>,
-    ctx: &egui::Context,
-) -> Option<Result<image::RgbaImage, String>> {
+fn poll<T>(pending: &mut Option<Pending<T>>, ctx: &egui::Context) -> Option<Result<T, String>> {
     let result = match pending.as_ref()?.try_recv() {
         Ok(result) => result,
         Err(TryRecvError::Empty) => {
@@ -114,7 +118,12 @@ pub struct DeviceUi {
     camera: Option<egui::TextureHandle>,
     /// Das zuletzt geladene entzerrte Kamerabild (Reststück-Erkennung).
     camera_image: Option<std::sync::Arc<image::RgbaImage>>,
-    camera_loading: Option<Pending>,
+    /// Laufender Abruf: Bild und ob die Kamera-URL ein Stream ist.
+    camera_loading: Option<Pending<(image::RgbaImage, bool)>>,
+    /// Die Kamera-URL liefert einen MJPEG-Stream; er läuft, solange das
+    /// Kamerabild eingeblendet ist.
+    camera_live: bool,
+    camera_stream: Option<Stream>,
     /// Laufende Kamera-Aktualisierung: nächstes Bild und Fehler in Folge.
     camera_next: Option<std::time::Instant>,
     camera_errors: u32,
@@ -160,6 +169,8 @@ impl DeviceUi {
             camera: None,
             camera_image: None,
             camera_loading: None,
+            camera_live: false,
+            camera_stream: None,
             camera_next: None,
             camera_errors: 0,
             camera_search: None,
@@ -226,13 +237,34 @@ impl DeviceUi {
         self.show_camera
     }
 
+    /// Es wird auf ein Kamerabild gewartet. Läuft das Bild von selbst, zählt
+    /// nur das Warten auf das erste.
     pub fn camera_loading(&self) -> bool {
-        self.camera_loading.is_some()
+        self.camera_loading.is_some() && !(self.camera_automatic() && self.camera.is_some())
+    }
+
+    /// Das eingeblendete Kamerabild läuft von selbst (Stream oder
+    /// automatische Aktualisierung); „Kamerabild aktualisieren“ entfällt.
+    pub fn camera_automatic(&self) -> bool {
+        self.show_camera && (self.camera_live || self.device().camera_refresh_ms > 0)
+    }
+
+    /// „Kamerabild aktualisieren“ wird angeboten.
+    pub fn camera_refreshable(&self) -> bool {
+        self.show_camera && !self.camera_automatic()
     }
 
     /// Zuletzt geladenes Kamerabild, auf das Bett entzerrt.
     pub fn camera_image(&self) -> Option<std::sync::Arc<image::RgbaImage>> {
         self.camera_image.clone()
+    }
+
+    /// Eingeblendetes Kamerabild als Textur, sobald eines geladen ist.
+    pub fn camera_picture(&self) -> Option<egui::TextureId> {
+        self.camera
+            .as_ref()
+            .filter(|_| self.show_camera)
+            .map(|texture| texture.id())
     }
 
     /// Blendet das Kamerabild ein (lädt es, falls nötig).
@@ -249,7 +281,9 @@ impl DeviceUi {
         }
         self.show_camera = !self.show_camera;
         self.camera_errors = 0;
-        if self.show_camera && (self.camera.is_none() || self.device().camera_refresh_ms > 0) {
+        if self.show_camera
+            && (self.camera.is_none() || self.device().camera_refresh_ms > 0 || self.camera_live)
+        {
             self.refresh_camera(project);
         }
     }
@@ -281,6 +315,8 @@ impl DeviceUi {
             || old.camera_password != new.camera_password;
         if changed {
             self.camera_loading = None;
+            self.camera_live = false;
+            self.camera_stream = None;
             self.camera_next = None;
             self.camera = None;
             self.camera_image = None;
@@ -367,18 +403,91 @@ impl DeviceUi {
 
     /// Paints the camera picture on the bed; returns whether it covers it.
     pub fn paint_camera(&self, painter: &egui::Painter, bed: Rect) -> bool {
-        match (&self.camera, self.show_camera) {
-            (Some(texture), true) => {
+        match self.camera_picture() {
+            Some(picture) => {
                 painter.image(
-                    texture.id(),
+                    picture,
                     bed,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
                 true
             }
-            _ => false,
+            None => false,
         }
+    }
+
+    /// Übernimmt neue Kamerabilder und holt weitere, solange das Kamerabild
+    /// eingeblendet ist: aus dem Stream oder wie VisiCuts RefreshCameraThread
+    /// nach jedem Bild mit der eingestellten Pause, nach Fehlern länger
+    /// (ab 10 s).
+    fn poll_camera(&mut self, ctx: &egui::Context, project: &Project, status: &mut String) {
+        let refresh = self.device().camera_refresh_ms;
+        let pause = std::time::Duration::from_millis(u64::from(refresh));
+        match poll(&mut self.camera_loading, ctx) {
+            Some(Ok((image, live))) => {
+                self.set_camera(ctx, image);
+                self.camera_live = live;
+                if refresh == 0 || self.camera_errors > 0 {
+                    *status = tr("Kamerabild aktualisiert").into();
+                }
+                self.camera_errors = 0;
+                self.camera_next = Some(std::time::Instant::now() + pause);
+                if live && self.show_camera && self.camera_stream.is_none() {
+                    let bed = [project.bed_width_mm, project.bed_height_mm].map(f64::from);
+                    let repaint = ctx.clone();
+                    self.camera_stream = Some(Stream::start(
+                        self.device().clone(),
+                        bed,
+                        STREAM_PAUSE,
+                        move || repaint.request_repaint(),
+                    ));
+                }
+            }
+            Some(Err(e)) => self.camera_failed(e, pause, status),
+            None => {}
+        }
+        if !self.show_camera {
+            self.camera_stream = None;
+        }
+        if let Some(stream) = &self.camera_stream {
+            match stream.take() {
+                Some(Ok(image)) => self.set_camera(ctx, image),
+                Some(Err(e)) => {
+                    self.camera_stream = None;
+                    self.camera_failed(e.to_string(), pause, status);
+                }
+                // Auch ohne neues Bild nachsehen, ob der Stream noch lebt.
+                None => ctx.request_repaint_after(std::time::Duration::from_secs(1)),
+            }
+        }
+        if self.camera_automatic() && self.camera_loading.is_none() && self.camera_stream.is_none()
+        {
+            match self.camera_next {
+                Some(next) if next > std::time::Instant::now() => {
+                    ctx.request_repaint_after(next - std::time::Instant::now());
+                }
+                _ => self.refresh_camera(project),
+            }
+        }
+    }
+
+    fn set_camera(&mut self, ctx: &egui::Context, image: image::RgbaImage) {
+        self.camera = Some(texture(ctx, "Kamera", &image));
+        self.camera_image = Some(std::sync::Arc::new(image));
+    }
+
+    /// Meldet den Fehler. Eine laufende Aktualisierung versucht es später
+    /// wieder, sonst wird das Kamerabild ausgeblendet.
+    fn camera_failed(&mut self, error: String, pause: std::time::Duration, status: &mut String) {
+        if self.camera_automatic() {
+            self.camera_errors += 1;
+            let wait = std::time::Duration::from_secs(5 * u64::from(self.camera_errors.max(2)));
+            self.camera_next = Some(std::time::Instant::now() + wait + pause);
+        } else {
+            self.show_camera = false;
+        }
+        *status = tr!("Kamerabild: {error}", error = error);
     }
 
     pub fn windows(
@@ -387,40 +496,7 @@ impl DeviceUi {
         project: &mut Project,
         status: &mut String,
     ) -> Option<Action> {
-        // Laufende Aktualisierung wie VisiCuts RefreshCameraThread: nach jedem
-        // Bild die eingestellte Pause, nach Fehlern länger (ab 10 s).
-        let refresh = self.device().camera_refresh_ms;
-        let pause = std::time::Duration::from_millis(u64::from(refresh));
-        match poll(&mut self.camera_loading, ctx) {
-            Some(Ok(image)) => {
-                self.camera = Some(texture(ctx, "Kamera", &image));
-                self.camera_image = Some(std::sync::Arc::new(image));
-                if refresh == 0 || self.camera_errors > 0 {
-                    *status = tr("Kamerabild aktualisiert").into();
-                }
-                self.camera_errors = 0;
-                self.camera_next = Some(std::time::Instant::now() + pause);
-            }
-            Some(Err(e)) if refresh > 0 && self.show_camera => {
-                self.camera_errors += 1;
-                let wait = std::time::Duration::from_secs(5 * u64::from(self.camera_errors.max(2)));
-                self.camera_next = Some(std::time::Instant::now() + wait + pause);
-                *status = tr!("Kamerabild: {error}", error = e);
-            }
-            Some(Err(e)) => {
-                self.show_camera = false;
-                *status = tr!("Kamerabild: {error}", error = e);
-            }
-            None => {}
-        }
-        if refresh > 0 && self.show_camera && self.camera_loading.is_none() {
-            match self.camera_next {
-                Some(next) if next > std::time::Instant::now() => {
-                    ctx.request_repaint_after(next - std::time::Instant::now());
-                }
-                _ => self.refresh_camera(project),
-            }
-        }
+        self.poll_camera(ctx, project, status);
         self.poll_download(ctx, status);
         let mut action = None;
         if let Some(calibration) = self.calibration.as_mut().filter(|c| !c.parked) {
@@ -1112,17 +1188,40 @@ fn camera_access_rows(ui: &mut egui::Ui, device: &mut LaserDevice) {
     ui.add(egui::TextEdit::singleline(&mut device.camera_password).password(true))
         .on_hover_text(camera_login_help());
     ui.end_row();
-    ui.label(tr("Aktualisierung (ms)"));
-    let response = ui
-        .add(egui::DragValue::new(&mut device.camera_refresh_ms).range(0..=3_600_000))
-        .on_hover_text(camera_refresh_help());
-    // 1 … 49 ms gibt es nicht; wie in VisiCut gelten mindestens 50 ms.
-    if (response.lost_focus() || response.drag_stopped())
-        && (1..device::MIN_CAMERA_REFRESH_MS).contains(&device.camera_refresh_ms)
-    {
-        device.camera_refresh_ms = device::MIN_CAMERA_REFRESH_MS;
+    ui.label(tr("Aktualisierung"));
+    if is_stream_url(&device.camera_url) {
+        ui.label(tr("läuft von selbst (Stream)")).on_hover_text(tr(
+            "Die Kamera-URL liefert einen Stream (MJPEG). Er läuft, solange das Kamerabild eingeblendet ist, mit höchstens 10 Bildern je Sekunde.",
+        ));
+    } else {
+        ui.horizontal(|ui| camera_refresh(ui, &mut device.camera_refresh_ms));
     }
     ui.end_row();
+}
+
+/// Schalter „Automatisch aktualisieren“ mit der Pause zwischen zwei Bildern.
+fn camera_refresh(ui: &mut egui::Ui, refresh_ms: &mut u32) {
+    let mut automatic = *refresh_ms > 0;
+    if ui
+        .checkbox(&mut automatic, tr("Automatisch aktualisieren"))
+        .on_hover_text(camera_refresh_help())
+        .changed()
+    {
+        *refresh_ms = if automatic {
+            device::AUTO_CAMERA_REFRESH_MS
+        } else {
+            0
+        };
+    }
+    if automatic {
+        ui.add(
+            egui::DragValue::new(refresh_ms)
+                .range(device::MIN_CAMERA_REFRESH_MS..=3_600_000)
+                .speed(10.0)
+                .suffix(" ms"),
+        )
+        .on_hover_text(camera_refresh_help());
+    }
 }
 
 /// Genauigkeit der Kamerakalibrierung; `true`, wenn sie geöffnet werden soll.
@@ -1204,7 +1303,7 @@ fn machine_rows(ui: &mut egui::Ui, machine: &mut MachineSettings) -> bool {
                 for (row, values) in machine.engrave_shift.chunks_mut(5).enumerate() {
                     for (i, value) in values.iter_mut().enumerate() {
                         ui.label(format!("{} %", (row * 5 + i + 1) * 10));
-                        ui.add(egui::DragValue::new(value).range(-400.0..=400.0).speed(1.0));
+                        ui.add(crate::form::number(value).range(-400.0..=400.0).speed(1.0));
                     }
                     ui.end_row();
                 }
@@ -1218,7 +1317,7 @@ fn machine_rows(ui: &mut egui::Ui, machine: &mut MachineSettings) -> bool {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.add(
-                egui::DragValue::new(&mut machine.curve_acceleration_mm_s2)
+                crate::form::number(&mut machine.curve_acceleration_mm_s2)
                     .range(500.0..=5000.0)
                     .suffix(" mm/s²"),
             );
@@ -1246,7 +1345,7 @@ fn machine_rows(ui: &mut egui::Ui, machine: &mut MachineSettings) -> bool {
     top_label(ui, pierce_delay);
     ui.vertical(|ui| {
         ui.add(
-            egui::DragValue::new(&mut machine.pierce_delay_ms)
+            crate::form::number(&mut machine.pierce_delay_ms)
                 .range(0.0..=1000.0)
                 .suffix(" ms"),
         );
@@ -1288,7 +1387,7 @@ fn shift_test_window(
             ui.horizontal(|ui| {
                 ui.label(tr("Leistung"));
                 ui.add(
-                    egui::DragValue::new(&mut test.power)
+                    crate::form::number(&mut test.power)
                         .range(1.0..=100.0)
                         .suffix(" %"),
                 );
@@ -1633,11 +1732,11 @@ fn points_table(ui: &mut egui::Ui, c: &mut Calibration) {
                 }
                 ui.add_sized(
                     [72.0, height],
-                    egui::DragValue::new(&mut r[0]).range(0.0..=1000.0),
+                    crate::form::number(&mut r[0]).range(0.0..=1000.0),
                 );
                 ui.add_sized(
                     [72.0, height],
-                    egui::DragValue::new(&mut r[1]).range(0.0..=600.0),
+                    crate::form::number(&mut r[1]).range(0.0..=600.0),
                 );
                 ui.end_row();
             }

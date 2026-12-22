@@ -1,6 +1,6 @@
 [package]
 name = "visicutr"
-version = "1.0.4"
+version = "1.0.6"
 edition = "2024"
 rust-version = "1.90"
 # Programme sind unten einzeln aufgeführt (visicutr-lenscal ist abgeschaltet).
@@ -79,6 +79,14 @@ winresource = "0.1"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Schnelles Bauen beim Entwickeln: wie release, aber ohne LTO
+# (Neubau nach einer Änderung etwa 10 s statt 50 s). Eigenes Verzeichnis
+# target/fast, damit release seine Abhängigkeiten behält.
+# Aufruf: cargo run --profile fast
+[profile.fast]
+inherits = "release"
+lto = false
 
 # The JavaScript engine only runs small import scripts: optimise it for size.
 [profile.release.package.boa_engine]

@@ -833,14 +833,23 @@ fn vector_part_paths(
 ) -> Result<VectorPaths, LttError> {
     // A LaserScript part goes out as VisiCut runs the script for the
     // job: in script order, with its own power and speed, on whole pixels.
-    let script = if part.outline {
+    let mut script = if part.outline {
         None
     } else {
         geometry::laser_script(source)?
     };
-    let mut paths = match &script {
-        Some(script) => script.iter().map(|p| p.points.clone()).collect(),
-        None => part.vector_paths(source)?,
+    let mut paths = match &mut script {
+        Some(script) => {
+            for path in script.iter_mut() {
+                snap_to_bed(&mut path.points);
+            }
+            script.iter().map(|p| p.points.clone()).collect()
+        }
+        None => {
+            let mut paths = part.vector_paths(source)?;
+            paths.iter_mut().for_each(snap_to_bed);
+            paths
+        }
     };
     // Accepted overflow: only what lies on the bed is cut.
     let clip_to_bed = project.clips();
@@ -882,6 +891,24 @@ fn vector_part_paths(
 
 /// The bed in mm as `[left, top, right, bottom]`.
 const BED_RECT: [f64; 4] = [0.0, 0.0, BED_WIDTH, BED_HEIGHT];
+
+/// Farthest a point may lie past the bed edge and still count as on it
+/// (mm): a fifth of a laser step (500 DPI). Positions are rounded, so a
+/// motif moved right up to the edge lies a hair past it.
+const EDGE_ROUNDING_MM: f64 = 0.01;
+
+/// Puts points that lie past the bed edge only by rounding onto the edge.
+fn snap_to_bed(path: &mut geometry::Contour) {
+    let snap = |value: &mut f64, bed: f64| {
+        if (-EDGE_ROUNDING_MM..=bed + EDGE_ROUNDING_MM).contains(value) {
+            *value = value.clamp(0.0, bed);
+        }
+    };
+    for point in path {
+        snap(&mut point[0], BED_WIDTH);
+        snap(&mut point[1], BED_HEIGHT);
+    }
+}
 
 /// A LaserScript cut off at the bed edge: a line split there continues as
 /// a new path after a move; the `set` calls of a line that lies entirely
@@ -1245,7 +1272,7 @@ pub struct EdgeEngraving {
 
 /// Engravings of parts without accepted cutting off that lie on the bed
 /// but within the room the line shift needs at the left or right edge.
-/// Uses the part's whole drawing (see [`trimmed_engravings`]).
+/// Uses everything processed of the part (see [`trimmed_engravings`]).
 pub fn engravings_at_edge(project: &Project) -> Vec<EdgeEngraving> {
     let width = project.bed_width_mm;
     project
@@ -1255,13 +1282,7 @@ pub fn engravings_at_edge(project: &Project) -> Vec<EdgeEngraving> {
         .filter(|(_, part)| !project.part_clips(part))
         .filter_map(|(index, part)| {
             let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
-            let [left, _, right, _] = crate::project::content_on_bed(
-                &part.svg,
-                part.x_mm,
-                part.y_mm,
-                part.width_mm,
-                part.height_mm,
-            );
+            let [left, _, right, _] = project.part_content(part);
             // Past the bed: the question about cutting off comes first.
             let on_bed = left >= -0.001 && right <= width + 0.001;
             let at_left = left < margin_left;
@@ -1295,7 +1316,7 @@ pub struct TrimmedEngraving {
 }
 
 /// The engravings of parts with accepted cutting off that lose some of
-/// their drawing. Uses the part's whole drawing, so a part with an
+/// their drawing. Uses everything processed of the part, so one with an
 /// engraving and a cut also counts when only the cut reaches that far.
 pub fn trimmed_engravings(project: &Project) -> Vec<TrimmedEngraving> {
     let (width, height) = (project.bed_width_mm, project.bed_height_mm);
@@ -1305,13 +1326,7 @@ pub fn trimmed_engravings(project: &Project) -> Vec<TrimmedEngraving> {
         .filter(|part| project.part_clips(part))
         .filter_map(|part| {
             let [margin_left, margin_right] = part_engrave_margin_mm(&project.part_view(part))?;
-            let [left, top, right, bottom] = crate::project::content_on_bed(
-                &part.svg,
-                part.x_mm,
-                part.y_mm,
-                part.width_mm,
-                part.height_mm,
-            );
+            let [left, top, right, bottom] = project.part_content(part);
             if left >= margin_left
                 && right <= width - margin_right
                 && top >= 0.0
@@ -2427,6 +2442,7 @@ mod tests {
             source_file: None,
             parametric: None,
             text: None,
+            rotation_deg: 0.0,
             clip_to_bed: None,
         }).unwrap();
         assert_eq!(p.part_count(), 2);
@@ -3327,6 +3343,65 @@ mod tests {
         // Too wide for 1 mm on both sides: no move offered.
         let wide = engravings_at_edge(&engraving(0.0, 1000.0));
         assert!(wide.len() == 1 && wide[0].shift_mm.is_none());
+    }
+    #[test]
+    fn a_motif_moved_right_up_to_the_bed_edge_can_be_cut() {
+        // Uneven sizes: in f32 mm most of them end up a hair past the edge.
+        for i in 1..4 {
+            let i = i as f32;
+            let (w, h, k) = (71.3 + 3.17 * i, 53.9 + 2.71 * i, 0.37 + 0.029 * i);
+            let mut p = Project {
+                width_mm: w * k,
+                height_mm: h * k,
+                svg: format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><rect x="7.13" y="5.39" width="{}" height="11.7"/></svg>"#,
+                    w / 3.0
+                ),
+                ..sample()
+            };
+            let [left, top, right, bottom] = p.content_at(0.0, 0.0);
+            for (x, y) in [(-left, -top), (1000.0 - right, 600.0 - bottom)] {
+                (p.x_mm, p.y_mm) = (x, y);
+                assert!(prepare(&p).is_ok(), "{i}: {x} {y}");
+            }
+            // Clearly past the edge is still refused.
+            p.x_mm += 0.05;
+            assert!(prepare(&p).is_err(), "{i}");
+        }
+    }
+    #[test]
+    fn a_job_starts_at_the_bed_corner_beside_ignored_objects() {
+        // The outer rect is ignored and lies past the bed's corner.
+        let mut p = Project {
+            x_mm: -20.0,
+            y_mm: -10.0,
+            width_mm: 100.0,
+            height_mm: 50.0,
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><g><rect width="100" height="50"/><rect x="21" y="10" width="20" height="10"/></g></svg>"#.into(),
+            ..sample()
+        };
+        for operation in [Operation::Cut, Operation::Engrave] {
+            let mut step = crate::project::JobStep::new(operation);
+            step.objects = vec![1];
+            p.steps = vec![step];
+            assert!(prepare(&p).is_ok(), "{operation:?}");
+        }
+        p.steps[0].objects = vec![0, 1];
+        assert!(prepare(&p).is_err());
+        // The same for a drawing without a size: ignoring the outer rect
+        // must not move or stretch the inner one.
+        p.svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="100" height="50"/><rect x="21" y="10" width="20" height="10"/></svg>"#.into();
+        p.steps[0].operation = Operation::Cut;
+        p.steps[0].objects = vec![1];
+        for (x, y, fits) in [
+            (-21.0, -10.0, true),
+            (-21.1, -10.0, false),
+            (959.0, 580.0, true),
+            (959.1, 580.0, false),
+        ] {
+            (p.x_mm, p.y_mm) = (x, y);
+            assert_eq!(prepare(&p).is_ok(), fits, "{x} {y}");
+        }
     }
     #[test]
     fn engravings_cut_off_at_the_edge_are_reported() {

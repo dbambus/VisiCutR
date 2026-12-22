@@ -1,7 +1,7 @@
 # Lasercutter, Rotationseinheit und Kamera
 
 **Datei → Lasercutter** wählt den aktiven Lasercutter, **Datei →
-Einstellungen …** (⌘, bzw. Strg+,; unter macOS auch im App-Menü) verwaltet
+Einstellungen …** (⌘E bzw. Strg+E) verwaltet
 mehrere LTT iLaser 4000:
 Name, Hostname, Port, Rotationseinheit, Kamera-URL, Kamerakalibrierung,
 Nullpunkt unten links und den Hinweis nach dem Senden. Andere
@@ -40,6 +40,8 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   weiter verfolgt.
 - **Kamera** (⌘K): Das Foto der Kamera-URL wird über die Homographie der
   Kalibrierung entzerrt und unter das Arbeitsbett gelegt (⇧⌘K aktualisiert).
+  Eingeblendet erscheint es auch im Reiter „Vorschau“ unter der Simulation;
+  der Schalter **Kamerabild anzeigen** und ⟳ stehen dort ebenfalls.
   Das FAU-Kamerabild ist nur im FAU-Netz erreichbar.
 - **Kamera-Einstellungen** (Einstellungen → Lasercutter → Kamera, aufgebaut
   wie VisiCuts Dialog): **Suchen** neben der Kamera-URL findet VisiCam-Kameras
@@ -50,11 +52,19 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   Passwort gehen als HTTP-Basic-Anmeldung mit, nur wenn beides gesetzt ist.
   Das Passwort liegt in der Geräteliste (`devices.json`), die unter macOS und
   Linux nur der eigene Benutzer lesen darf (Rechte 0600), unter Windows im
-  privaten Profilordner; Exporte lassen es immer weg. **Aktualisierung (ms)** (VisiCut
-  „Zeiten (ms) Kamera“) holt bei eingeblendetem Bild nach jeder Pause (mindestens
-  50 ms) ein neues, 0 lädt nur beim Einblenden und mit ⇧⌘K; nach Fehlern
-  mit wachsendem Abstand ab 10 s. VisiCut-Geräte mit Zeiten 0 (dort 50 ms)
-  bleiben hier beim Einzelbild.
+  privaten Profilordner; Exporte lassen es immer weg. **Automatisch
+  aktualisieren** (VisiCut „Zeiten (ms) Kamera“) holt bei eingeblendetem Bild
+  nach jeder Pause (mindestens 50 ms) ein neues; ausgeschaltet lädt es nur
+  beim Einblenden und mit ⟳ bzw. ⇧⌘K. Nach Fehlern geht es mit wachsendem
+  Abstand ab 10 s weiter. Neue Geräte, auch aus VisiCut mit Zeiten 0
+  (dort 50 ms), aktualisieren alle 1000 ms; bereits eingerichtete behalten
+  ihre Einstellung.
+- **Stream**: Liefert die Kamera-URL einen MJPEG-Stream (bei mjpg-streamer
+  `?action=stream` statt `?action=snapshot`), läuft das Bild von selbst.
+  VisiCutR entzerrt immer nur das neueste Bild, höchstens 10 je Sekunde. Die
+  Kalibrierung gilt weiter, wenn der Stream dieselbe Bildgröße hat wie das
+  Kalibrierfoto. Läuft das Bild von selbst (Stream oder automatische
+  Aktualisierung), entfällt ⟳.
 - **Kalibrieren**: Im Kalibrierdialog die Kalibrierseite als Projekt öffnen
   und auf Restmaterial markieren (je Marker ein 10-mm-Kreuz mit
   Zählstrichen wie in VisiCut). Danach ein Foto aufnehmen, die nummerierten

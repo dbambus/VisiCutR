@@ -336,6 +336,8 @@ pub fn set_text(project: &Project, source: &TextSource) -> Result<Project, Compo
     created = transform(&created, source.rotate_deg, source.mirrored, false)?;
     let mut part = project.active();
     replace_drawing(&mut part, created.svg)?;
+    // Der neue Text liegt schon wie der bisherige.
+    part.rotation_deg = project.part_rotation_deg;
     if source.operation != old.operation {
         part.steps.clear();
     }
@@ -676,6 +678,7 @@ pub fn add_objects_as_part(
         part_source_file: None,
         part_parametric: None,
         part_text: None,
+        part_rotation_deg: 0.0,
         ..project.clone()
     };
     let (created, _) = add_objects(&empty, objects)?;
@@ -859,7 +862,9 @@ pub fn add_objects(
     Ok((result, ids))
 }
 
-/// Turns and mirrors the motif about its centre (no shear). The new size is
+/// Turns the motif about the centre of what is processed
+/// ([`Project::pivot`]: ignored objects do not count) and mirrors it, only
+/// mirrored about the centre of its frame (no shear). The new size is
 /// the bounding box of the turned motif: for quarter turns and mirroring
 /// the turned frame (empty margins stay), for other angles the turned
 /// content including strokes, so that turning back and forth does not grow
@@ -886,7 +891,12 @@ pub fn transform(
         project.width_mm as f64,
         project.height_mm as f64,
     );
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (px, py) = (x + w / 2.0, y + h / 2.0);
+    let [cx, cy] = if rotate == 0.0 {
+        [px, py]
+    } else {
+        project.pivot()
+    };
     let (sx, sy) = (
         if flip_horizontal { -1.0 } else { 1.0 },
         if flip_vertical { -1.0 } else { 1.0 },
@@ -914,7 +924,10 @@ pub fn transform(
         num(-cy),
         embed(project, None, None)?
     );
-    let frame = [cx - bw / 2.0, cy - bh / 2.0, bw, bh];
+    // Die Mitte des Rahmens wandert um den Drehpunkt mit.
+    let (dx, dy) = ((px - cx) * sx, (py - cy) * sy);
+    let (fx, fy) = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+    let frame = [fx - bw / 2.0, fy - bh / 2.0, bw, bh];
     let turned = with_document(project, &body, frame)?;
     let mut result = if sin == 0.0 || cos == 0.0 {
         turned
@@ -950,7 +963,24 @@ pub fn transform(
         .part_text
         .as_ref()
         .map(|text| text.turned(rotate, flip_horizontal, flip_vertical));
+    // Spiegeln (waagrecht oder senkrecht) kehrt die bisherige Drehung um.
+    let before = if flip_horizontal == flip_vertical {
+        project.part_rotation_deg
+    } else {
+        -project.part_rotation_deg
+    };
+    result.part_rotation_deg = signed_degrees(before + rotate);
     Ok(result)
+}
+
+/// The same angle in degrees above −180 up to 180.
+pub fn signed_degrees(degrees: f64) -> f64 {
+    let turned = degrees.rem_euclid(360.0);
+    if turned > 180.0 {
+        turned - 360.0
+    } else {
+        turned
+    }
 }
 
 /// Sets `width` and `height` (mm) of the root element of a document from
@@ -1019,7 +1049,8 @@ pub fn remove_objects(project: &Project, remove: &[usize]) -> Result<Project, Co
         position = r.end;
     }
     svg.push_str(&project.svg[position..]);
-    result.svg = svg;
+    // The remaining objects stay where they are.
+    result.svg = svg::keep_size(svg, &project.svg);
     let kept: Vec<usize> = (0..nodes.len()).filter(|i| !remove.contains(i)).collect();
     remap(&mut result, |old| {
         kept.iter().position(|k| *k == old).into_iter().collect()
@@ -1090,8 +1121,9 @@ pub fn array(
     Ok(result)
 }
 
-/// Bounding-box nesting: copies of every part (top-level object, or object
-/// of a top-level layer) of every loaded file are placed into the sheet,
+/// Bounding-box nesting: copies of every part (with several loaded files
+/// each file as a whole, otherwise every top-level object or object of a
+/// top-level layer) are placed into the sheet,
 /// largest first, with the free-rectangle method; parts may be turned as the
 /// settings allow. Each file stays a part of its own with its assignment and
 /// keeps the copies of its objects; a file none of whose objects fit is
@@ -1117,7 +1149,16 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
             .map(|part| project.part_view(part))
             .collect()
     };
-    let shared = files.iter().map(parts).collect::<Result<Vec<_>, _>>()?;
+    let mut shared = files.iter().map(parts).collect::<Result<Vec<_>, _>>()?;
+    // Several files: each is placed as a whole, its objects keep their
+    // arrangement.
+    if files.len() > 1 {
+        for file in &mut shared {
+            file.parts = Part::whole(std::mem::take(&mut file.parts))
+                .into_iter()
+                .collect();
+        }
+    }
     // All parts of all files in one list, file by file.
     let mut pieces: Vec<&Part> = Vec::new();
     let mut owner = Vec::new();
@@ -1488,6 +1529,7 @@ pub fn add_part(
         source_file: None,
         parametric: None,
         text: None,
+        rotation_deg: 0.0,
         clip_to_bed: None,
     })?;
     Ok((result, notes))
@@ -1665,7 +1707,8 @@ pub fn set_parameters(
 }
 
 /// Puts a new drawing into `part`: a scaled part keeps its scale, objects
-/// assigned one by one that no longer exist lose their assignment.
+/// assigned one by one that no longer exist lose their assignment. The new
+/// drawing is not turned.
 fn replace_drawing(part: &mut crate::project::Part, svg: String) -> Result<(), ComposeError> {
     let size_mm = |source: &str| {
         usvg::Tree::from_str(source, &svg::options())
@@ -1688,6 +1731,7 @@ fn replace_drawing(part: &mut crate::project::Part, svg: String) -> Result<(), C
         step.objects.retain(|o| *o < objects);
     }
     part.svg = svg;
+    part.rotation_deg = 0.0;
     Ok(())
 }
 
@@ -1718,6 +1762,7 @@ pub fn add_extra_parts(
             source_file: None,
             parametric: extra.parametric,
             text: None,
+            rotation_deg: 0.0,
             ..project.active()
         };
         project.add_part(part)?;
@@ -1778,13 +1823,39 @@ struct Part {
     bounds: [f64; 4],
     /// Convex hull of the outline on the bed (mm).
     hull: Vec<[f64; 2]>,
-    /// Start tags of the groups between the root and the part, outermost
+    /// Its source elements in drawing order: one, or all of a file nested
+    /// as a whole.
+    pieces: Vec<Piece>,
+    /// Ends of all id values in the opening tags and the bodies.
+    ids: Vec<usize>,
+}
+
+/// One source element of a part.
+struct Piece {
+    /// Start tags of the groups between the root and the element, outermost
     /// first, with their end tags.
     opening: Vec<std::ops::Range<usize>>,
     closing: Vec<String>,
     body: std::ops::Range<usize>,
-    /// Ends of all id values in the opening tags and the body.
-    ids: Vec<usize>,
+}
+
+impl Part {
+    /// All measured parts of a file as one; `None` without parts.
+    fn whole(parts: Vec<Part>) -> Option<Part> {
+        let mut parts = parts.into_iter();
+        let mut whole = parts.next()?;
+        for part in parts {
+            whole.bounds = union(Some(whole.bounds), Some(part.bounds)).unwrap_or(whole.bounds);
+            whole.hull.extend(part.hull);
+            whole.objects.extend(part.objects);
+            whole.pieces.extend(part.pieces);
+            whole.ids.extend(part.ids);
+        }
+        whole.ids.sort_unstable();
+        whole.ids.dedup();
+        whole.hull = convex_hull(std::mem::take(&mut whole.hull));
+        Some(whole)
+    }
 }
 
 /// Source pieces shared by all parts of a document.
@@ -1812,10 +1883,13 @@ impl Parts {
             text.push_str(&source[position..range.end]);
             text
         };
-        let mut text: String = part.opening.iter().map(piece).collect();
-        text += &piece(&part.body);
-        for closing in part.closing.iter().rev() {
-            text += closing;
+        let mut text = String::new();
+        for element in &part.pieces {
+            text.extend(element.opening.iter().map(piece));
+            text += &piece(&element.body);
+            for closing in element.closing.iter().rev() {
+                text += closing;
+            }
         }
         text
     }
@@ -2134,9 +2208,11 @@ fn source_part(
         objects,
         bounds: [0.0; 4],
         hull: Vec::new(),
-        opening,
-        closing,
-        body: node.range(),
+        pieces: vec![Piece {
+            opening,
+            closing,
+            body: node.range(),
+        }],
         ids,
     })
 }
@@ -2288,6 +2364,7 @@ fn with_document(project: &Project, body: &str, bounds: [f64; 4]) -> Result<Proj
         height_mm: h as f32,
         // Gedreht, kopiert oder ergänzt passt der Text nicht mehr zur Zeichnung.
         part_text: None,
+        part_rotation_deg: 0.0,
         ..project.clone()
     };
     if result.name.is_empty() {
@@ -3001,6 +3078,99 @@ mod tests {
     }
 
     #[test]
+    fn removing_objects_from_a_drawing_without_a_size_moves_nothing() {
+        let project = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="200" height="100"/><rect x="50" y="40" width="20" height="10"/></svg>"#.into(),
+            width_mm: 200.0,
+            height_mm: 100.0,
+            ..Project::default()
+        };
+        let removed = remove_objects(&project, &[0]).unwrap();
+        let content = removed.content_at(0.0, 0.0);
+        assert!(
+            content
+                .iter()
+                .zip([50.0, 40.0, 70.0, 50.0])
+                .all(|(a, b)| (a - b).abs() < 1e-3),
+            "{content:?}"
+        );
+    }
+
+    #[test]
+    fn ignored_objects_do_not_move_the_pivot() {
+        // Der große Rahmen ist ignoriert, geschnitten wird nur das Rechteck
+        // mit der Mitte bei 160/125 auf dem Bett.
+        let mut project = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100"><rect x="1" y="1" width="198" height="98" stroke="blue" fill="none"/><rect x="50" y="20" width="20" height="10" stroke="red" fill="none"/></svg>"#.into(),
+            x_mm: 100.0,
+            y_mm: 100.0,
+            width_mm: 200.0,
+            height_mm: 100.0,
+            ..Project::default()
+        };
+        assert_eq!(project.pivot(), [200.0, 150.0]);
+        let mut step = JobStep::new(Operation::Cut);
+        step.objects = vec![1];
+        project.steps = vec![step];
+        let near = |a: [f64; 2], b: [f64; 2]| {
+            assert!(
+                (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02,
+                "{a:?} {b:?}"
+            );
+        };
+        near(project.pivot(), [160.0, 125.0]);
+        for degrees in [90.0, 180.0, 270.0, 30.0] {
+            let turned = transform(&project, degrees, false, false).unwrap();
+            near(turned.pivot(), [160.0, 125.0]);
+            // Nichts wandert beim Zurückdrehen.
+            let back = transform(&turned, -degrees, false, false).unwrap();
+            near(back.pivot(), [160.0, 125.0]);
+        }
+        // Eine Vierteldrehung nimmt den ganzen Rahmen mit.
+        let turned = transform(&project, 90.0, false, false).unwrap();
+        near([turned.x_mm.into(), turned.y_mm.into()], [85.0, 65.0]);
+        assert_eq!((turned.width_mm, turned.height_mm), (100.0, 200.0));
+        // Nur gespiegelt bleibt der Rahmen stehen.
+        let mirrored = transform(&project, 0.0, true, false).unwrap();
+        assert_eq!((mirrored.x_mm, mirrored.y_mm), (100.0, 100.0));
+    }
+
+    #[test]
+    fn a_part_remembers_how_far_it_is_turned() {
+        let project = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><rect x="1" y="1" width="38" height="18" stroke="red" fill="none"/></svg>"#.into(),
+            x_mm: 100.0,
+            y_mm: 100.0,
+            width_mm: 40.0,
+            height_mm: 20.0,
+            ..Project::default()
+        };
+        let turned = transform(&project, 30.0, false, false).unwrap();
+        assert_eq!(turned.part_rotation_deg, 30.0);
+        let further = transform(&turned, -90.0, false, false).unwrap();
+        assert_eq!(further.part_rotation_deg, -60.0);
+        // Spiegeln kehrt die Richtung um, beides zusammen nicht.
+        let mirrored = transform(&turned, 0.0, true, false).unwrap();
+        assert_eq!(mirrored.part_rotation_deg, -30.0);
+        let both = transform(&turned, 0.0, true, true).unwrap();
+        assert_eq!(both.part_rotation_deg, 30.0);
+        let half = transform(&turned, 150.0, false, false).unwrap();
+        assert_eq!(half.part_rotation_deg, 180.0);
+        // Gespeichert nur, wenn gedreht; ältere Dateien haben 0°.
+        let file = serde_json::to_string(&turned).unwrap();
+        let read: Project = serde_json::from_str(&file).unwrap();
+        assert_eq!(read.part_rotation_deg, 30.0);
+        assert!(
+            !serde_json::to_string(&project)
+                .unwrap()
+                .contains("rotation_deg")
+        );
+        // Kopien in einem Raster sind eine neue Zeichnung.
+        let copies = duplicate(&turned, 5.0).unwrap();
+        assert_eq!(copies.part_rotation_deg, 0.0);
+    }
+
+    #[test]
     fn text_orientation_follows_turns_and_mirrors() {
         // Lage als Matrix: erst waagrecht spiegeln, dann drehen (wie `transform`).
         type M = [[f64; 2]; 2];
@@ -3430,6 +3600,41 @@ mod tests {
         for part in twice.project.all_parts() {
             assert_eq!(selection::objects(&part.svg).unwrap().len(), 2);
         }
+    }
+
+    #[test]
+    fn nesting_several_files_places_each_file_as_a_whole() {
+        // Two small squares in opposite corners of a 60 × 40 mm drawing.
+        let file = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><rect width="10" height="10" fill="none" stroke="red" stroke-width="0.1"/><rect x="50" y="30" width="10" height="10" fill="none" stroke="red" stroke-width="0.1"/></svg>"#;
+        let first = Project {
+            svg: file.into(),
+            part_name: "A".into(),
+            width_mm: 60.0,
+            height_mm: 40.0,
+            ..Default::default()
+        };
+        let (two, _) = add_part(&first, "B", file, Vec::new()).unwrap();
+        let settings = NestSettings {
+            area_mm: [0.0, 0.0, 200.0, 100.0],
+            rotation: NestRotation::None,
+            ..NestSettings::default()
+        };
+        let nested = nest(&two, &settings).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        for part in nested.project.all_parts() {
+            // The squares keep their distance instead of moving together.
+            assert!((part.width_mm - 60.0).abs() < 0.2, "{}", part.width_mm);
+            assert!((part.height_mm - 40.0).abs() < 0.2, "{}", part.height_mm);
+            assert_eq!(selection::objects(&part.svg).unwrap().len(), 2);
+        }
+        // A single file still nests its objects one by one.
+        let single = nest(&first, &settings).unwrap();
+        assert_eq!(single.placed, 2);
+        assert!(
+            single.project.width_mm < 30.0,
+            "{}",
+            single.project.width_mm
+        );
     }
 
     #[test]

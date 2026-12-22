@@ -336,6 +336,8 @@ pub fn set_text(project: &Project, source: &TextSource) -> Result<Project, Compo
     created = transform(&created, source.rotate_deg, source.mirrored, false)?;
     let mut part = project.active();
     replace_drawing(&mut part, created.svg)?;
+    // Der neue Text liegt schon wie der bisherige.
+    part.rotation_deg = project.part_rotation_deg;
     if source.operation != old.operation {
         part.steps.clear();
     }
@@ -676,6 +678,7 @@ pub fn add_objects_as_part(
         part_source_file: None,
         part_parametric: None,
         part_text: None,
+        part_rotation_deg: 0.0,
         ..project.clone()
     };
     let (created, _) = add_objects(&empty, objects)?;
@@ -859,7 +862,9 @@ pub fn add_objects(
     Ok((result, ids))
 }
 
-/// Turns and mirrors the motif about its centre (no shear). The new size is
+/// Turns the motif about the centre of what is processed
+/// ([`Project::pivot`]: ignored objects do not count) and mirrors it, only
+/// mirrored about the centre of its frame (no shear). The new size is
 /// the bounding box of the turned motif: for quarter turns and mirroring
 /// the turned frame (empty margins stay), for other angles the turned
 /// content including strokes, so that turning back and forth does not grow
@@ -886,7 +891,12 @@ pub fn transform(
         project.width_mm as f64,
         project.height_mm as f64,
     );
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (px, py) = (x + w / 2.0, y + h / 2.0);
+    let [cx, cy] = if rotate == 0.0 {
+        [px, py]
+    } else {
+        project.pivot()
+    };
     let (sx, sy) = (
         if flip_horizontal { -1.0 } else { 1.0 },
         if flip_vertical { -1.0 } else { 1.0 },
@@ -914,7 +924,10 @@ pub fn transform(
         num(-cy),
         embed(project, None, None)?
     );
-    let frame = [cx - bw / 2.0, cy - bh / 2.0, bw, bh];
+    // Die Mitte des Rahmens wandert um den Drehpunkt mit.
+    let (dx, dy) = ((px - cx) * sx, (py - cy) * sy);
+    let (fx, fy) = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+    let frame = [fx - bw / 2.0, fy - bh / 2.0, bw, bh];
     let turned = with_document(project, &body, frame)?;
     let mut result = if sin == 0.0 || cos == 0.0 {
         turned
@@ -950,7 +963,24 @@ pub fn transform(
         .part_text
         .as_ref()
         .map(|text| text.turned(rotate, flip_horizontal, flip_vertical));
+    // Spiegeln (waagrecht oder senkrecht) kehrt die bisherige Drehung um.
+    let before = if flip_horizontal == flip_vertical {
+        project.part_rotation_deg
+    } else {
+        -project.part_rotation_deg
+    };
+    result.part_rotation_deg = signed_degrees(before + rotate);
     Ok(result)
+}
+
+/// The same angle in degrees above −180 up to 180.
+pub fn signed_degrees(degrees: f64) -> f64 {
+    let turned = degrees.rem_euclid(360.0);
+    if turned > 180.0 {
+        turned - 360.0
+    } else {
+        turned
+    }
 }
 
 /// Sets `width` and `height` (mm) of the root element of a document from
@@ -1499,6 +1529,7 @@ pub fn add_part(
         source_file: None,
         parametric: None,
         text: None,
+        rotation_deg: 0.0,
         clip_to_bed: None,
     })?;
     Ok((result, notes))
@@ -1676,7 +1707,8 @@ pub fn set_parameters(
 }
 
 /// Puts a new drawing into `part`: a scaled part keeps its scale, objects
-/// assigned one by one that no longer exist lose their assignment.
+/// assigned one by one that no longer exist lose their assignment. The new
+/// drawing is not turned.
 fn replace_drawing(part: &mut crate::project::Part, svg: String) -> Result<(), ComposeError> {
     let size_mm = |source: &str| {
         usvg::Tree::from_str(source, &svg::options())
@@ -1699,6 +1731,7 @@ fn replace_drawing(part: &mut crate::project::Part, svg: String) -> Result<(), C
         step.objects.retain(|o| *o < objects);
     }
     part.svg = svg;
+    part.rotation_deg = 0.0;
     Ok(())
 }
 
@@ -1729,6 +1762,7 @@ pub fn add_extra_parts(
             source_file: None,
             parametric: extra.parametric,
             text: None,
+            rotation_deg: 0.0,
             ..project.active()
         };
         project.add_part(part)?;
@@ -2330,6 +2364,7 @@ fn with_document(project: &Project, body: &str, bounds: [f64; 4]) -> Result<Proj
         height_mm: h as f32,
         // Gedreht, kopiert oder ergänzt passt der Text nicht mehr zur Zeichnung.
         part_text: None,
+        part_rotation_deg: 0.0,
         ..project.clone()
     };
     if result.name.is_empty() {
@@ -3059,6 +3094,80 @@ mod tests {
                 .all(|(a, b)| (a - b).abs() < 1e-3),
             "{content:?}"
         );
+    }
+
+    #[test]
+    fn ignored_objects_do_not_move_the_pivot() {
+        // Der große Rahmen ist ignoriert, geschnitten wird nur das Rechteck
+        // mit der Mitte bei 160/125 auf dem Bett.
+        let mut project = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100"><rect x="1" y="1" width="198" height="98" stroke="blue" fill="none"/><rect x="50" y="20" width="20" height="10" stroke="red" fill="none"/></svg>"#.into(),
+            x_mm: 100.0,
+            y_mm: 100.0,
+            width_mm: 200.0,
+            height_mm: 100.0,
+            ..Project::default()
+        };
+        assert_eq!(project.pivot(), [200.0, 150.0]);
+        let mut step = JobStep::new(Operation::Cut);
+        step.objects = vec![1];
+        project.steps = vec![step];
+        let near = |a: [f64; 2], b: [f64; 2]| {
+            assert!(
+                (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02,
+                "{a:?} {b:?}"
+            );
+        };
+        near(project.pivot(), [160.0, 125.0]);
+        for degrees in [90.0, 180.0, 270.0, 30.0] {
+            let turned = transform(&project, degrees, false, false).unwrap();
+            near(turned.pivot(), [160.0, 125.0]);
+            // Nichts wandert beim Zurückdrehen.
+            let back = transform(&turned, -degrees, false, false).unwrap();
+            near(back.pivot(), [160.0, 125.0]);
+        }
+        // Eine Vierteldrehung nimmt den ganzen Rahmen mit.
+        let turned = transform(&project, 90.0, false, false).unwrap();
+        near([turned.x_mm.into(), turned.y_mm.into()], [85.0, 65.0]);
+        assert_eq!((turned.width_mm, turned.height_mm), (100.0, 200.0));
+        // Nur gespiegelt bleibt der Rahmen stehen.
+        let mirrored = transform(&project, 0.0, true, false).unwrap();
+        assert_eq!((mirrored.x_mm, mirrored.y_mm), (100.0, 100.0));
+    }
+
+    #[test]
+    fn a_part_remembers_how_far_it_is_turned() {
+        let project = Project {
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><rect x="1" y="1" width="38" height="18" stroke="red" fill="none"/></svg>"#.into(),
+            x_mm: 100.0,
+            y_mm: 100.0,
+            width_mm: 40.0,
+            height_mm: 20.0,
+            ..Project::default()
+        };
+        let turned = transform(&project, 30.0, false, false).unwrap();
+        assert_eq!(turned.part_rotation_deg, 30.0);
+        let further = transform(&turned, -90.0, false, false).unwrap();
+        assert_eq!(further.part_rotation_deg, -60.0);
+        // Spiegeln kehrt die Richtung um, beides zusammen nicht.
+        let mirrored = transform(&turned, 0.0, true, false).unwrap();
+        assert_eq!(mirrored.part_rotation_deg, -30.0);
+        let both = transform(&turned, 0.0, true, true).unwrap();
+        assert_eq!(both.part_rotation_deg, 30.0);
+        let half = transform(&turned, 150.0, false, false).unwrap();
+        assert_eq!(half.part_rotation_deg, 180.0);
+        // Gespeichert nur, wenn gedreht; ältere Dateien haben 0°.
+        let file = serde_json::to_string(&turned).unwrap();
+        let read: Project = serde_json::from_str(&file).unwrap();
+        assert_eq!(read.part_rotation_deg, 30.0);
+        assert!(
+            !serde_json::to_string(&project)
+                .unwrap()
+                .contains("rotation_deg")
+        );
+        // Kopien in einem Raster sind eine neue Zeichnung.
+        let copies = duplicate(&turned, 5.0).unwrap();
+        assert_eq!(copies.part_rotation_deg, 0.0);
     }
 
     #[test]

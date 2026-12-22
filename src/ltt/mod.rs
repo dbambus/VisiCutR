@@ -2380,6 +2380,7 @@ mod tests {
             source_file: None,
             parametric: None,
             text: None,
+            rotation_deg: 0.0,
             clip_to_bed: None,
         }).unwrap();
         assert_eq!(p.part_count(), 2);

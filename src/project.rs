@@ -200,6 +200,10 @@ pub struct Project {
     /// Text and settings when the active part is an editable text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_text: Option<crate::compose::TextSource>,
+    /// How far the active part is turned against its original drawing, see
+    /// [`Part::rotation_deg`].
+    #[serde(default, skip_serializing_if = "is_unturned")]
+    pub part_rotation_deg: f64,
     /// Position of the active part in the list of all parts.
     #[serde(default)]
     pub active_part: usize,
@@ -247,6 +251,11 @@ pub struct Part {
     /// Text and settings of an editable text part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::compose::TextSource>,
+    /// Degrees clockwise the part was turned so far (−180 to 180); the
+    /// turn itself is already in `svg`. Only for showing the angle and for
+    /// turning to an absolute one.
+    #[serde(default, skip_serializing_if = "is_unturned")]
+    pub rotation_deg: f64,
     /// The user accepted that this part is cut off at the bed edge (see
     /// [`Project::accept_clipping`]); never saved. Read it with
     /// [`Project::part_clips`].
@@ -557,6 +566,8 @@ struct ProjectFile {
     #[serde(default)]
     part_text: Option<crate::compose::TextSource>,
     #[serde(default)]
+    part_rotation_deg: f64,
+    #[serde(default)]
     active_part: usize,
     #[serde(default)]
     parts: Vec<Part>,
@@ -612,6 +623,7 @@ impl TryFrom<ProjectFile> for Project {
             part_source_file: file.part_source_file,
             part_parametric: file.part_parametric,
             part_text: file.part_text,
+            part_rotation_deg: file.part_rotation_deg,
             active_part: file.active_part.min(file.parts.len()),
             clip_to_bed: None,
             parts: file.parts,
@@ -631,6 +643,9 @@ fn default_rotary_diameter() -> f32 {
 }
 fn default_true() -> bool {
     true
+}
+fn is_unturned(value: &f64) -> bool {
+    *value == 0.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -698,6 +713,7 @@ impl Default for Project {
             part_source_file: None,
             part_parametric: None,
             part_text: None,
+            part_rotation_deg: 0.0,
             active_part: 0,
             clip_to_bed: None,
             parts: Vec::new(),
@@ -772,6 +788,27 @@ impl Project {
             x,
             y,
             ..self.placed()
+        })
+    }
+
+    /// The point on the bed (mm) the active part is turned about: the centre
+    /// of what is processed, so ignored objects and empty margins do not
+    /// count.
+    pub fn pivot(&self) -> [f64; 2] {
+        let [left, top, right, bottom] = self.content_at(self.x_mm, self.y_mm).map(f64::from);
+        let centre = |start: f32, size: f32| f64::from(start) + f64::from(size) / 2.0;
+        let page = [
+            centre(self.x_mm, self.width_mm),
+            centre(self.y_mm, self.height_mm),
+        ];
+        let content = [(left + right) / 2.0, (top + bottom) / 2.0];
+        // Rundungsfehler verschieben ein mittiges Motiv nicht.
+        [0, 1].map(|i| {
+            if content[i].is_finite() && (content[i] - page[i]).abs() > 1e-3 {
+                content[i]
+            } else {
+                page[i]
+            }
         })
     }
 
@@ -1004,6 +1041,7 @@ impl Project {
             source_file: self.part_source_file.clone(),
             parametric: self.part_parametric.clone(),
             text: self.part_text.clone(),
+            rotation_deg: self.part_rotation_deg,
             clip_to_bed: self.clip_to_bed,
         }
     }
@@ -1025,6 +1063,7 @@ impl Project {
         self.part_source_file = part.source_file;
         self.part_parametric = part.parametric;
         self.part_text = part.text;
+        self.part_rotation_deg = part.rotation_deg;
         self.clip_to_bed = part.clip_to_bed;
     }
 
@@ -1049,6 +1088,7 @@ impl Project {
                 source_file: None,
                 parametric: None,
                 text: None,
+                rotation_deg: 0.0,
                 clip_to_bed: None,
                 ..self.active()
             };
@@ -1147,6 +1187,7 @@ impl Project {
             part_source_file: None,
             part_parametric: None,
             part_text: None,
+            part_rotation_deg: 0.0,
             active_part: 0,
             clip_to_bed: part.clip_to_bed,
             parts: Vec::new(),

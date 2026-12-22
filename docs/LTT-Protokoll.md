@@ -141,7 +141,11 @@ Wiederholung nach Fehlern.
   Jeder Schritt kann weitere Parametersätze haben, die nacheinander dieselben
   Objekte bearbeiten. Pro Verfahren entsteht ein eigenständig gerahmter
   LTT-Job mit allen Schritten dieses Verfahrens, in der Reihenfolge
-  Engrav → Eng3D → Mark → Cut, mit jeweils eigener TCP-Verbindung.
+  Engrav → Eng3D → Mark → Cut, mit jeweils eigener TCP-Verbindung. Nach
+  jedem Job, auf den noch einer folgt, wird gelesen, bis das Gerät die
+  Verbindung schließt (höchstens 30 s), und der nächste Job erst 2 s danach
+  verbunden. Ohne das kam die zweite Verbindung, während das Gerät noch den
+  ersten Job las; es meldete „Bad length“ und legte den zweiten nicht an.
   Wahlweise („Alles in eine Datei“) enthält ein Job `Job_…` alle Verfahren
   wie in Java (`sortiert Vektorteile ans Ende`): Rasterteile zuerst; der
   Jobmodus (`ESC M`, 1 oder 8 Bit je Pixel) wird wie Javas `setJobMode` nur

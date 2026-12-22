@@ -54,6 +54,13 @@ Dezimalkomma in allen Zahlenfeldern.
 - **SVGs ohne Größenangabe:** Die Seite behält ihre Größe, wenn Objekte
   ignoriert oder gelöscht werden. Die übrigen Objekte wurden sonst
   verschoben und gestreckt.
+- **„Bad length“ am Laser ohne „Alles in eine Datei“:** Bei mehreren
+  Aufträgen kam die Verbindung für den zweiten, während der Laser den
+  ersten noch las. Er brach den ersten dann mit „Bad length“ ab und legte
+  keinen zweiten an. Jetzt wartet VisiCutR nach jedem Auftrag, auf den noch
+  einer folgt, bis der Laser die Verbindung schließt (höchstens 30 s), und
+  sendet den nächsten erst 2 s danach. Ein einzelner Auftrag wird wie
+  bisher sofort abgeschlossen.
 
 ## 1.0.5 – 09.12.2026
 

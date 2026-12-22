@@ -385,7 +385,7 @@ impl RemnantUi {
                            suffix: &str| {
                     ui.label(label).on_hover_text(help);
                     ui.add(
-                        egui::DragValue::new(value)
+                        crate::form::number(value)
                             .range(range)
                             .speed(0.1)
                             .suffix(suffix),

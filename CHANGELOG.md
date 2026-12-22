@@ -5,9 +5,26 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
 
 ## 1.0.6 – 22.12.2026
 
-Winkelring zum Drehen, laufendes Kamerabild, Kamerabild in der Vorschau
-und Dezimalkomma in allen Zahlenfeldern.
+„Regeln“ als Standard, farbige Schrittkarten, Größe am Motiv, Winkelring
+zum Drehen, laufendes Kamerabild, Kamerabild in der Vorschau und
+Dezimalkomma in allen Zahlenfeldern.
 
+- **„Regeln“ ist der Standard (geändertes Verhalten):** Geöffnete und
+  hinzugefügte Dateien beginnen mit der Standardvorlage: Rot schneiden, Blau
+  gravieren, Grün markieren. Objekte in anderen Farben, etwa schwarze
+  Linien, werden damit nicht mehr automatisch gelasert, auch nicht mit
+  `--execute`. „Gesamt“ bearbeitet wie bisher das ganze Motiv. PLF-Dateien
+  und gesicherte Projekte behalten ihre Zuordnung.
+- **Nicht zugeordnete Objekte** erscheinen grau auf der Arbeitsfläche.
+  Seitenleiste, Vorschau und Sendedialog nennen ihre Anzahl. „Rest
+  schneiden“ ergänzt einen Schritt, der sie schneidet.
+- **Schritte als farbige Karten:** Gravieren, Markieren und Schneiden haben
+  einen farbigen Kopf; Leistung, Tempo und Durchgänge sind immer sichtbar.
+  Schritte ohne Objekte sind blass und zugeklappt.
+- **Markieren ist grün** statt lila und so besser vom Blau der Gravur zu
+  unterscheiden.
+- **Größe am Motiv:** Breite und Höhe des gewählten Teils stehen immer
+  neben dem Motiv. Ein Klick darauf öffnet „Position und Größe“.
 - **Drehen mit Winkelring:** „Drehen“ in der Objektleiste oder ein Klick
   auf den runden Anfasser zeigt einen Winkelring um das Motiv, wie in Bambu
   Studio. Ziehen rastet innen an den Ankerstrichen alle 45°, an der Skala

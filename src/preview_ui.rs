@@ -185,7 +185,7 @@ impl PreviewUi {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(tr(
-                            "Rot: Schnitt · Blau: Gravur · Orange: 3D · Violett: Markieren",
+                            "Rot: Schnitt · Blau: Gravur · Orange: 3D · Grün: Markieren",
                         ))
                         .size(crate::form::CAPTION_SIZE)
                         .color(Color32::from_gray(95)),
@@ -767,7 +767,9 @@ pub fn operation_color(operation: Operation) -> Color32 {
         Operation::Cut => Color32::from_rgb(220, 52, 52),
         Operation::Engrave => Color32::from_rgb(35, 113, 210),
         Operation::Engrave3d => Color32::from_rgb(222, 140, 30),
-        Operation::Mark => Color32::from_rgb(142, 68, 210),
+        // Grün statt Violett: Violett lag auf schwachen Monitoren zu nah
+        // am Blau der Gravur.
+        Operation::Mark => Color32::from_rgb(20, 130, 60),
     }
 }
 
@@ -1115,7 +1117,7 @@ fn simulation(
         ui,
         tr(
             "Geplant: blass · Bearbeitet: kräftig · Gelber Punkt: Laserkopf · \
-         Rot: Schneiden · Blau: Gravieren · Orange: 3D-Gravur · Violett: Markieren · \
+         Rot: Schneiden · Blau: Gravieren · Orange: 3D-Gravur · Grün: Markieren · \
          Grau gestrichelt: Leerfahrt",
         ),
     );

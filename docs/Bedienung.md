@@ -74,9 +74,15 @@
    wird direkt als LTT-Prozentwert übertragen (zulässig: 0,1–100 %).
    Bei fehlendem oder deaktiviertem Profil bleiben die Parameter manuell.
    **Eigenes Material …** erlaubt eine eigene Bezeichnung und Stärke.
-4. Unter **Objektzuordnung** zwischen **Gesamt**, **Einzeln** und **Regeln**
-   wählen. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
-   (blau), **3D-Gravur** (orange), **Markieren** (violett) oder **Ignorieren**
+4. Unter **Objektzuordnung** zwischen **Regeln**, **Gesamt** und **Einzeln**
+   wählen. Geöffnete und hinzugefügte Dateien beginnen mit **Regeln** und der
+   Standardvorlage (Rot schneiden, Blau gravieren, Grün markieren);
+   VisiCut-Projekte (PLF) behalten ihre eigene Zuordnung. Objekte, die zu
+   keiner Regel passen, etwa schwarze Linien, werden nicht gelasert. Die
+   Arbeitsfläche zeigt sie grau gestrichelt, ein Hinweis über den Schritten und
+   vor dem Senden nennt ihre Anzahl; **Rest schneiden** ergänzt einen Schritt,
+   der sie schneidet. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
+   (blau), **3D-Gravur** (orange), **Markieren** (grün) oder **Ignorieren**
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert
    werden („Bearbeitung anzeigen“ schaltet zurück auf das Original). **Regeln**: Schritte wählen Objekte nach Farbe, Linien- oder
@@ -97,7 +103,10 @@
    Gruppen bleiben mit ihren Transformationen erhalten; Text, Bilder und
    SVG-Instanzen (`use`) zählen jeweils als ein Objekt.
    Ohne Einzelzuordnung gilt das gewählte Verfahren für das gesamte Motiv.
-5. Leistung, Geschwindigkeit und Durchgänge je Schritt einstellen; **Weiterer
+5. Jeder Schritt ist eine Karte in der Farbe seiner Bearbeitung. Leistung,
+   Tempo (Geschwindigkeit) und Durchgänge stehen immer sichtbar darin; ein
+   Klick auf den farbigen Kopf klappt Bedingungen, Rasterung und weitere
+   Optionen auf. **Weiterer
    Parametersatz** bearbeitet dieselben Objekte anschließend erneut mit anderen
    Werten. Vorhandene FAU-Profile lassen sich übernehmen. **Markieren** fährt
    Konturen mit eigenen Parametern ab; ohne Markierprofil startet die Leistung
@@ -145,7 +154,7 @@
    verworfen.
 6. **Vorschau & Zeit** (⇧⌘P) berechnet den Auftrag im Hintergrund. Die Vorschau
    zeigt tatsächliche Schnittkonturen rot und Gravurflächen blau; ignorierte
-   Objekte fehlen. Markierkonturen erscheinen violett. Der **Zeitslider**
+   Objekte fehlen. Markierkonturen erscheinen grün. Der **Zeitslider**
    zeigt auf dem ganzen Arbeitsbett den Ablauf mit Laserkopfposition,
    Leerfahrten, Rasterzeilen und Durchgängen; jeder Auftrag beginnt wie am
    LTT am Referenzpunkt oben rechts. Nach der Berechnung zeigt die Vorschau

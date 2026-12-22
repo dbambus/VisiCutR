@@ -901,6 +901,9 @@ struct CanvasView {
     /// Das Teil, an dessen Anfasser gezogen wird: Wird inzwischen ein
     /// anderes gewählt, endet das Ziehen, statt das neue zu ändern.
     handle_part: Option<ProjectIdentity>,
+    /// Aufklappfeld „Position und Größe“ der Objektleiste; das Größenschild
+    /// am Teil öffnet es.
+    position_popup: Option<egui::Id>,
 }
 
 /// Arbeiten in anderen Threads und Prozessen und ihre noch offenen Ergebnisse.
@@ -1086,6 +1089,7 @@ impl VisiCutR {
                 rotating: false,
                 handle_drag: None,
                 handle_part: None,
+                position_popup: None,
             },
             copied: None,
             sendable: false,
@@ -1871,15 +1875,15 @@ impl VisiCutR {
         self.project.part_parametric = imported.parametric;
         // Ein VisiCut-Projekt (PLF) ist auf den Bettursprung bezogen, nicht
         // auf die Lage des vorigen Motivs.
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("plf"))
-        {
+        if brings_assignment(path) {
             (self.project.x_mm, self.project.y_mm) = (0.0, 0.0);
         }
         // Ein zugeschnittenes Projektteil liegt dort, wo es im Projekt lag.
         self.project.x_mm += imported.offset_mm[0] as f32;
         self.project.y_mm += imported.offset_mm[1] as f32;
+        if !brings_assignment(path) {
+            self.jobs.start_with_rules(&mut self.project);
+        }
         if !imported.extra_parts.is_empty() {
             visicut_core::compose::add_extra_parts(&mut self.project, imported.extra_parts)?;
             (self.textures.active, self.textures.parts) = self.textures_for(ctx, &self.project)?;
@@ -2135,8 +2139,17 @@ impl VisiCutR {
                 rest,
                 self.fit_policy == Some(true),
             ) {
-                Ok((project, more)) => {
+                Ok((mut project, more)) => {
                     notes.extend(more);
+                    let active = project.active_part;
+                    for index in before..project.part_count() {
+                        project.select_part(index);
+                        let source = project.part_source_file.as_deref();
+                        if !source.is_some_and(|file| brings_assignment(Path::new(file))) {
+                            self.jobs.start_with_rules(&mut project);
+                        }
+                    }
+                    project.select_part(active);
                     self.apply_composed(ctx, project, Vec::new());
                     let added = self.project.part_count().saturating_sub(before);
                     if added < rest.len() {
@@ -2281,6 +2294,7 @@ impl VisiCutR {
                     Vec::new(),
                 )
                 .map(|()| {
+                    self.jobs.start_with_rules(&mut self.project);
                     self.messages.status =
                         tr("Beispiel geöffnet. Material und Bearbeitung auswählen.").into();
                 }),
@@ -3356,14 +3370,8 @@ impl VisiCutR {
                                 }
                             }
                         });
-                    // Hostname und Port stehen in den Einstellungen, hier nur das Bett.
-                    form::caption(
-                        ui,
-                        format!(
-                            "{} × {} mm",
-                            self.project.bed_width_mm, self.project.bed_height_mm
-                        ),
-                    );
+                    // Das Bett steht im Titel der Arbeitsfläche, Hostname und
+                    // Port in den Einstellungen.
                 });
                 // Rotationseinheit direkt unter dem Gerät, ohne eigenen Bereich.
                 if self.devices.device().rotary_axis {
@@ -3817,7 +3825,7 @@ impl VisiCutR {
             // Dateiname darf die Seitenleiste nicht über ihre Breite schieben.
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak(format!("{width:.0} × {height:.0} mm"));
+                    ui.weak(size_text(width, height));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if ui
                             .add(egui::Button::selectable(active, title).truncate())
@@ -4212,6 +4220,7 @@ impl VisiCutR {
             &p.steps,
             p.operation,
             &p.ignore_filters,
+            p.similar_colors,
             &p.parts,
             p.active_part,
             p.width_mm,
@@ -4553,6 +4562,7 @@ impl VisiCutR {
             );
             let (position_id, position) =
                 popup(ui, Icon::Transform, tr("Position und Größe"), &moving);
+            self.canvas.position_popup = Some(position_id);
             let (scale_id, scale) = popup(ui, Icon::Scale, tr("Skalieren"), tr("Skalieren"));
             // Drehen zeigt zugleich den Winkelring auf der Arbeitsfläche.
             let rotate = object_bar::button(
@@ -4670,7 +4680,6 @@ impl VisiCutR {
 
     /// Arbeitsbett mit Linealen, Raster, Kamerabild und Motiv.
     fn bed(&mut self, ui: &mut egui::Ui, clicked: &mut Option<Command>) {
-        const RULER: f32 = 30.0;
         const MARGIN: f32 = 14.0;
         let bed_mm = Vec2::new(self.project.bed_width_mm, self.project.bed_height_mm);
         // Was über das Bett hinausragt, bleibt sichtbar (links, oben,
@@ -4884,7 +4893,7 @@ impl VisiCutR {
         }
         let p = &self.project;
         let motif = view.to_screen([p.x_mm, p.y_mm, p.width_mm, p.height_mm]);
-        // Auswahl schwarz gestrichelt: Blau, Rot, Orange und Violett
+        // Auswahl schwarz gestrichelt: Blau, Rot, Orange und Grün
         // stehen für Bearbeitungen und dürfen nicht verwechselt werden.
         let frame = motif.shrink(0.5);
         painter.extend(egui::Shape::dashed_line(
@@ -4947,6 +4956,58 @@ impl VisiCutR {
         }
         if !self.busy() {
             self.handles(ui, motif, view, texture, clicked);
+        }
+        self.size_label(ui, view);
+    }
+
+    /// Schild mit der Größe des gewählten Teils, immer sichtbar; ein Klick
+    /// öffnet „Position und Größe“.
+    fn size_label(&self, ui: &egui::Ui, view: BedView) {
+        // Beim Drehen steht der Winkel am Anfasser; der Winkelring braucht den
+        // Platz um das Motiv.
+        if self.canvas.rotating
+            || matches!(self.canvas.handle_drag, Some(HandleDrag::Rotate { .. }))
+        {
+            return;
+        }
+        // Nach den Anfassern gelesen: beim Ziehen laufen die Werte mit.
+        let p = &self.project;
+        let motif = view.to_screen([p.x_mm, p.y_mm, p.width_mm, p.height_mm]);
+        let mut visible = ui.clip_rect();
+        visible.min += Vec2::splat(RULER);
+        let galley = ui.painter().layout_no_wrap(
+            size_text(p.width_mm, p.height_mm),
+            form::bold(14.0),
+            Color32::WHITE,
+        );
+        let size = galley.size() + Vec2::new(18.0, 8.0);
+        let Some(rect) = size_label_rect(motif, size, visible, knob_above(motif, view)) else {
+            return;
+        };
+        let sense = if self.busy() {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let response = ui.interact(rect, ui.id().with("size_label"), sense);
+        let fill = if response.hovered() && !self.busy() {
+            form::ACCENT
+        } else {
+            form::TOPBAR
+        };
+        ui.painter().rect_filled(rect, 5.0, fill);
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        if self.busy() {
+            return;
+        }
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tr("Position und Größe"));
+        if response.clicked()
+            && let Some(id) = self.canvas.position_popup
+        {
+            egui::Popup::open_id(ui.ctx(), id);
         }
     }
 
@@ -5302,16 +5363,15 @@ impl VisiCutR {
             self.canvas.handle_part = Some(part);
         }
         // Drehanfasser über der Mitte, bei wenig Platz darunter.
-        let above = motif.top() - 22.0 >= view.rect.top();
-        let (edge, knob) = if above {
+        let (edge, knob) = if knob_above(motif, view) {
             (
                 motif.center_top(),
-                motif.center_top() - Vec2::new(0.0, 22.0),
+                motif.center_top() - Vec2::new(0.0, KNOB_DISTANCE),
             )
         } else {
             (
                 motif.center_bottom(),
-                motif.center_bottom() + Vec2::new(0.0, 22.0),
+                motif.center_bottom() + Vec2::new(0.0, KNOB_DISTANCE),
             )
         };
         let pivot = view.pivot(&self.project);
@@ -6420,6 +6480,13 @@ fn color_image(pixmap: resvg::tiny_skia::Pixmap) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied(size, &pixels)
 }
 
+/// VisiCut-Projekte (PLF) bringen ihre Zuordnung mit; ohne Schritte ist
+/// dort das ganze Motiv gemeint.
+fn brings_assignment(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("plf"))
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -6802,6 +6869,64 @@ fn paint_ring(painter: &egui::Painter, center: Pos2, radius: f32, degrees: f32, 
         ));
     }
     painter.circle(knob, 5.0, form::ACCENT, Stroke::new(1.0, Color32::WHITE));
+}
+
+/// Breite der Lineale am Arbeitsbett.
+const RULER: f32 = 30.0;
+/// Abstand des Drehanfassers vom Motiv.
+const KNOB_DISTANCE: f32 = 22.0;
+
+/// Sitzt der Drehanfasser über dem Motiv? Sonst fehlt dort der Platz.
+fn knob_above(motif: Rect, view: BedView) -> bool {
+    motif.top() - KNOB_DISTANCE >= view.rect.top()
+}
+
+/// „400 × 240 mm“; Nachkommastelle nur, wenn es eine gibt.
+fn size_text(width: f32, height: f32) -> String {
+    let value = |mm: f32| {
+        let tenths = (f64::from(mm) * 10.0).round() / 10.0;
+        visicut_core::i18n::number(tenths, usize::from(tenths.fract() != 0.0))
+    };
+    format!("{} × {} mm", value(width), value(height))
+}
+
+/// Platz des Größenschilds: unter dem Motiv, sonst darüber, sonst am unteren
+/// Rand des sichtbaren Bereichs; nie auf dem Drehanfasser. `None`, wenn das
+/// Motiv nicht zu sehen ist.
+fn size_label_rect(motif: Rect, size: Vec2, visible: Rect, knob_above: bool) -> Option<Rect> {
+    const GAP: f32 = 10.0;
+    /// Halbe Breite des Drehanfassers mit Luft.
+    const KNOB: f32 = 14.0;
+    if !motif.intersects(visible) {
+        return None;
+    }
+    let area = visible.shrink(4.0);
+    let below = motif.bottom()
+        + if knob_above {
+            GAP
+        } else {
+            KNOB_DISTANCE + KNOB
+        };
+    let above = motif.top() - GAP - size.y;
+    let center = motif.center().x - size.x / 2.0;
+    let (x, y) = if below + size.y <= area.bottom() {
+        (center, below)
+    } else if above >= area.top() {
+        // Links neben dem Drehanfasser.
+        let beside = motif.center().x - KNOB - size.x;
+        (
+            if knob_above {
+                beside.min(motif.left())
+            } else {
+                center
+            },
+            above,
+        )
+    } else {
+        (center, area.bottom() - size.y)
+    };
+    let x = x.min(area.right() - size.x).max(area.left());
+    Some(Rect::from_min_size(Pos2::new(x, y.max(area.top())), size))
 }
 
 /// Rand der Anfasser.
@@ -7213,6 +7338,48 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use visicut_core::project::Part;
+
+    #[test]
+    fn size_label_stays_visible_and_off_the_rotation_knob() {
+        let visible = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
+        let size = Vec2::new(100.0, 26.0);
+        let motif =
+            |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+        // Normalfall: mittig darunter.
+        let m = motif(200.0, 100.0, 300.0, 200.0);
+        let label = size_label_rect(m, size, visible, true).unwrap();
+        assert_eq!(label.center().x, m.center().x);
+        assert_eq!(label.top(), 310.0);
+        // Anfasser unten: das Schild hält Abstand.
+        let label = size_label_rect(m, size, visible, false).unwrap();
+        assert!(label.top() > m.bottom() + KNOB_DISTANCE + 5.0);
+        // Kein Platz darunter: darüber, neben dem Anfasser.
+        for m in [
+            motif(200.0, 390.0, 300.0, 200.0),
+            motif(400.0, 570.0, 20.0, 20.0),
+        ] {
+            let label = size_label_rect(m, size, visible, true).unwrap();
+            assert!(label.bottom() <= m.top());
+            assert!(label.right() < m.center().x - 5.0);
+        }
+        // Größer als der Ausschnitt und am Rand: bleibt im Bild.
+        for m in [
+            motif(-500.0, -500.0, 3000.0, 3000.0),
+            motif(-90.0, 100.0, 100.0, 50.0),
+        ] {
+            let label = size_label_rect(m, size, visible, true).unwrap();
+            assert!(visible.contains_rect(label));
+        }
+        // Weggescrollt: kein Schild.
+        assert!(size_label_rect(motif(900.0, 0.0, 50.0, 50.0), size, visible, true).is_none());
+    }
+
+    #[test]
+    fn size_text_shows_a_decimal_only_when_needed() {
+        assert_eq!(size_text(400.0, 240.02), "400 × 240 mm");
+        assert!(size_text(412.5, 240.0).starts_with("412"));
+        assert_ne!(size_text(412.5, 240.0), size_text(412.0, 240.0));
+    }
 
     #[test]
     fn scale_shows_the_absolute_percentage_of_the_original_size() {

@@ -401,9 +401,11 @@ mod tests {
                 .unwrap();
                 for picture in pictures {
                     let head = format!("Content-Length: {}\r\n\r\n", picture.len());
-                    stream.write_all(head.as_bytes()).unwrap();
-                    stream.write_all(&picture).unwrap();
-                    stream.write_all(b"\r\n--b\r\n").unwrap();
+                    let part = [head.as_bytes(), &picture, b"\r\n--b\r\n"].concat();
+                    // The client may hang up once it has its picture.
+                    if stream.write_all(&part).is_err() {
+                        break;
+                    }
                 }
             }
         });

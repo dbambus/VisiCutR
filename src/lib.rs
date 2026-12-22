@@ -1,6 +1,7 @@
 pub mod addins;
 pub mod atomic;
 pub mod camera;
+pub mod camera_stream;
 pub mod compose;
 pub mod device;
 pub mod geometry;

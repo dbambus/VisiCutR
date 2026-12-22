@@ -174,6 +174,10 @@ const STORE_FILE: &str = "devices.json";
 /// Shortest pause between camera pictures (VisiCut's default `cameraTiming`).
 pub const MIN_CAMERA_REFRESH_MS: u32 = 50;
 
+/// Pause between two camera pictures of new devices and when the automatic
+/// refresh is switched on.
+pub const AUTO_CAMERA_REFRESH_MS: u32 = 1000;
+
 /// Camera correspondences as in VisiCut: bed positions in mm and the pixel
 /// positions where the markers appear in the camera image.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -242,7 +246,9 @@ pub struct LaserDevice {
     pub camera_user: String,
     pub camera_password: String,
     /// Pause in ms between two camera pictures while the picture is shown
-    /// (VisiCut `cameraTiming`); 0: only when shown and on request.
+    /// (VisiCut `cameraTiming`); 0: only when shown and on request. Lists
+    /// from before this field stay at 0.
+    #[serde(default)]
     pub camera_refresh_ms: u32,
     pub camera_calibration: Option<CameraCalibration>,
     /// Bed positions (mm) of the fiducial markers on the frame, kept apart
@@ -270,7 +276,7 @@ impl Default for LaserDevice {
             camera_url: String::new(),
             camera_user: String::new(),
             camera_password: String::new(),
-            camera_refresh_ms: 0,
+            camera_refresh_ms: AUTO_CAMERA_REFRESH_MS,
             camera_calibration: None,
             camera_markers: Vec::new(),
             origin_bottom_left: false,
@@ -677,10 +683,10 @@ pub fn from_visicut_xml(source: &str) -> Result<LaserDevice, DeviceError> {
         camera_url: text(root, "cameraURL").unwrap_or_default(),
         camera_user: text(root, "URLUser").unwrap_or_default(),
         camera_password: text(root, "URLPassword").unwrap_or_default(),
-        // VisiCut refreshes every 50 ms at 0; here 0 keeps the picture still.
+        // VisiCut refreshes every 50 ms at 0; here the usual pause applies.
         camera_refresh_ms: match number(root, "cameraTiming")? {
             Some(ms) if ms > 0.0 => (ms.round() as u32).max(MIN_CAMERA_REFRESH_MS),
-            _ => 0,
+            _ => defaults.camera_refresh_ms,
         },
         camera_calibration,
         camera_markers: Vec::new(),
@@ -975,8 +981,13 @@ mod tests {
             ("laser", "geheim")
         );
         assert_eq!(device.camera_refresh_ms, 500);
-        // VisiCut's 0 (every 50 ms) keeps the picture still here.
-        assert_eq!(LaserDevice::fau().camera_refresh_ms, 0);
+        // VisiCut's 0 (every 50 ms) becomes the default pause.
+        assert_eq!(LaserDevice::fau().camera_refresh_ms, AUTO_CAMERA_REFRESH_MS);
+        // Switched off stays off.
+        let mut off = device.clone();
+        off.camera_refresh_ms = 0;
+        let text = serde_json::to_string(&off).unwrap();
+        assert_eq!(serde_json::from_str::<LaserDevice>(&text).unwrap(), off);
         let path = std::env::temp_dir().join(format!(
             "visicutr-devices-{}.vcrdevices",
             std::process::id()

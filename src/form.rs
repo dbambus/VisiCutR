@@ -155,6 +155,26 @@ pub fn group(ui: &mut egui::Ui, title: &str) {
     });
 }
 
+/// Zahlenfeld, das Dezimalpunkt und Dezimalkomma annimmt; für alle
+/// Gleitkommawerte statt `egui::DragValue::new`.
+pub fn number<N: egui::emath::Numeric>(value: &mut N) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).custom_parser(parse_number)
+}
+
+/// Wie der Parser von egui (ohne Leerzeichen, auch mit „−“), dazu „0,5“.
+fn parse_number(text: &str) -> Option<f64> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '−' => '-',
+            ',' => '.',
+            c => c,
+        })
+        .collect();
+    text.parse().ok()
+}
+
 /// Zahlenfeld wie in Bambu Studio: feste Breite, Einheit grau rechts im Feld.
 pub fn unit_value<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
@@ -199,7 +219,7 @@ pub fn unit_value<N: egui::emath::Numeric>(
                 widget.weak_bg_fill = Color32::TRANSPARENT;
                 widget.bg_fill = Color32::TRANSPARENT;
             }
-            let drag = egui::DragValue::new(value).speed(0.1).range(range);
+            let drag = number(value).speed(0.1).range(range);
             // Ganzzahlen (etwa Durchgänge) ohne Nachkommastellen.
             let drag = if N::INTEGRAL {
                 drag.fixed_decimals(0)
@@ -832,6 +852,59 @@ mod tests {
             });
         }
         events
+    }
+
+    #[test]
+    fn numbers_accept_decimal_point_and_comma() {
+        for (text, expected) in [
+            ("0.5", Some(0.5)),
+            ("0,5", Some(0.5)),
+            (",5", Some(0.5)),
+            ("−1 000,25", Some(-1000.25)),
+            ("12", Some(12.0)),
+            ("1,2,3", None),
+            ("", None),
+            ("abc", None),
+        ] {
+            assert_eq!(parse_number(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn typing_into_a_number_field_accepts_both_separators() {
+        for text in ["0.5", "0,5"] {
+            let ctx = egui::Context::default();
+            let mut value = 3.0_f32;
+            let mut run = |events: Vec<Event>, focus: bool| {
+                let input = RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let response = ui.add(number(&mut value));
+                        if focus {
+                            response.request_focus();
+                        }
+                    });
+                });
+            };
+            run(vec![], true);
+            run(vec![], false);
+            // Alten Wert markieren, dann Zeichen für Zeichen tippen.
+            let select_all = Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            run(vec![select_all], false);
+            for c in text.chars() {
+                run(vec![Event::Text(c.to_string())], false);
+            }
+            assert_eq!(value, 0.5, "{text}");
+        }
     }
 
     #[test]

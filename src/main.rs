@@ -3869,7 +3869,7 @@ impl VisiCutR {
             let mut y = if bottom { p.bed_height_mm - top } else { top };
             let (mut w, mut h) = (p.width_mm, p.height_mm);
             fn field(value: &mut f32, min: f32) -> egui::DragValue<'_> {
-                egui::DragValue::new(value)
+                form::number(value)
                     .speed(0.1)
                     .range(min..=10000.0)
                     .max_decimals(2)
@@ -4000,7 +4000,7 @@ impl VisiCutR {
                     ui.label(tr("Skalieren"));
                     // Kein Ziehen: der Faktor gilt einmal, wenn er eingetippt ist.
                     fn percent(value: &mut f32) -> egui::DragValue<'_> {
-                        egui::DragValue::new(value)
+                        form::number(value)
                             .speed(0.0)
                             // Erst beim Bestätigen anwenden: sonst skaliert jede
                             // getippte Ziffer („2“, „20“, „200“) einzeln und
@@ -4032,7 +4032,7 @@ impl VisiCutR {
 
                     ui.label(tr("Größe"));
                     fn size(value: &mut f32) -> egui::DragValue<'_> {
-                        egui::DragValue::new(value)
+                        form::number(value)
                             .speed(0.1)
                             .range(0.1..=10000.0)
                             .clamp_existing_to_range(false)
@@ -4090,7 +4090,7 @@ impl VisiCutR {
             let field = ui
                 .add_sized(
                     [80.0, ui.spacing().interact_size.y],
-                    egui::DragValue::new(&mut self.inspector.rotate_deg)
+                    form::number(&mut self.inspector.rotate_deg)
                         .range(-360.0..=360.0)
                         .speed(0.0)
                         .fixed_decimals(0)

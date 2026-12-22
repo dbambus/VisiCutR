@@ -573,7 +573,7 @@ fn thickness_row(
     let changed = ui
         .add_sized(
             [72.0, height],
-            egui::DragValue::new(&mut value)
+            crate::form::number(&mut value)
                 .range(0.0..=1000.0)
                 .suffix(" mm"),
         )
@@ -609,13 +609,13 @@ fn profile_row(
     });
     ui.add_sized(
         percent,
-        egui::DragValue::new(&mut profile.power_percent)
+        crate::form::number(&mut profile.power_percent)
             .range(0.0..=100.0)
             .suffix(" %"),
     );
     ui.add_sized(
         percent,
-        egui::DragValue::new(&mut profile.speed_percent)
+        crate::form::number(&mut profile.speed_percent)
             .range(0.0..=100.0)
             .suffix(" %"),
     );
@@ -1297,6 +1297,10 @@ fn filter_value(ui: &mut egui::Ui, filter: &mut Filter, suggestions: &[(String, 
                 .desired_width(110.0),
         )
         .changed();
+    // Dezimalkomma annehmen; gespeichert wird wie in VisiCut mit Punkt.
+    if changed && filter.attribute == Attribute::StrokeWidth {
+        filter.value = filter.value.replace(',', ".");
+    }
     if !suggestions.is_empty() {
         ui.menu_button(tr("Werte"), |ui| {
             egui::ScrollArea::vertical()

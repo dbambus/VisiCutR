@@ -47,10 +47,19 @@
    DXF-Dateien (ASCII oder binär) werden in Millimetern übernommen
    (`$INSUNITS`, ohne Angabe Millimeter); DXF-Ebenen und -Farben bleiben als
    Ebenen und Linienfarben für die Zuordnung erhalten.
-2. Motiv positionieren, skalieren, drehen oder spiegeln. Liegt es außerhalb
-   des Arbeitsbetts, erscheint eine rote Warnung über dem Bett. Mausrad und
-   Trackpad-Zoom (Aufziehen) vergrößern um den Mauszeiger, zwei Finger
-   verschieben das vergrößerte Bett.
+2. Motiv positionieren, skalieren, drehen oder spiegeln. **Drehen** in der
+   Objektleiste (oder ein Klick auf den runden Anfasser über dem Motiv) zeigt
+   einen Winkelring wie in Bambu Studio. Am Griff oder an der Skala ziehen
+   dreht; wo der Mauszeiger dabei steht, bestimmt die Stufen: innen an den
+   Ankerstrichen 45°, an der Skala und außen 5°, mit Umschalt überall 15°.
+   Andere Winkel ins Feld „Winkel“ eintippen. Ring und Winkelfeld zeigen die
+   Drehung gegenüber der ursprünglichen Zeichnung; 0° stellt sie wieder
+   gerade. ⌘, und ⌘. (Strg+, und Strg+.) drehen um 90° nach links und rechts.
+   Drehpunkt ist die Mitte dessen, was bearbeitet wird: Ignorierte Objekte und
+   leere Ränder zählen nicht. Esc oder ein Klick neben das Motiv beendet das
+   Drehen. Liegt das Motiv außerhalb des Arbeitsbetts, erscheint eine rote
+   Warnung über dem Bett. Mausrad und Trackpad-Zoom (Aufziehen) vergrößern um
+   den Mauszeiger, zwei Finger verschieben das vergrößerte Bett.
 3. **Material** und **Stärke** aus den nativen Auswahlmenüs wählen.
    Die Bibliothek enthält 31 Materialien und 115 Schnitt-, Gravur-, Markier-
    und 3D-Profile aus den öffentlichen FAU-LTT-Einstellungen. Die Profile

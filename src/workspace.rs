@@ -195,6 +195,46 @@ pub fn drag_rotation(center: [f32; 2], start: [f32; 2], pointer: [f32; 2], snap:
     }
 }
 
+/// Bahn des Griffs außerhalb der Skala des Winkelrings (Anteil am Halbmesser
+/// der Skala), wie in Bambu Studio.
+pub const RING_ORBIT: f32 = 1.15;
+/// Länge der langen Skalenstriche (Anteil am Halbmesser).
+pub const RING_TICK: f32 = 0.1;
+/// Anfang und Ende der Ankerstriche alle 45° (Anteil am Halbmesser).
+pub const RING_ANCHORS: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
+
+/// Halbmesser der Skala des Winkelrings um ein Motiv der Größe `motif`,
+/// sodass auch die Bahn des Griffs mit Rand `margin` in den sichtbaren
+/// Ausschnitt `visible` passt (alles in Bildschirmpunkten). Nahe am Rand
+/// (`room`: Abstand der Motivmitte zu ihm) wird der Ring kleiner, damit er
+/// um die Mitte liegen bleibt, aber nicht zu klein zum Greifen.
+pub fn ring_radius(motif: [f32; 2], room: f32, visible: [f32; 2], margin: f32) -> f32 {
+    let around = motif[0].hypot(motif[1]) / 2.0 + 16.0;
+    let fits = (visible[0].min(visible[1]) / 2.0 - margin) / RING_ORBIT;
+    let centred = (room - margin) / RING_ORBIT;
+    around.max(70.0).min(centred.max(60.0)).min(fits.max(40.0))
+}
+
+/// Winkel (0° oben, positiv im Uhrzeigersinn, über −180° bis 180°), auf den
+/// der Zeiger am Winkelring zeigt, und die Schrittweite dort mit den Stufen
+/// aus Bambu Studio: innen bis zum Ende der Ankerstriche 45°, sonst 5°.
+/// `snap` (Umschalt) rastet überall in 15°-Schritten ein. Andere Winkel
+/// lassen sich eintippen.
+pub fn ring_angle(center: [f32; 2], pointer: [f32; 2], radius: f32, snap: bool) -> (f32, f32) {
+    let (dx, dy) = (pointer[0] - center[0], pointer[1] - center[1]);
+    let degrees = dx.atan2(-dy).to_degrees();
+    let distance = dx.hypot(dy) / radius;
+    let step = if snap {
+        15.0
+    } else if distance <= RING_ANCHORS[1] {
+        45.0
+    } else {
+        5.0
+    };
+    let rounded = (degrees / step).round() * step;
+    (if rounded <= -180.0 { 180.0 } else { rounded }, step)
+}
+
 /// Zieldateien eines Exports in einen Ordner.
 pub struct ExportPlan {
     pub targets: Vec<PathBuf>,
@@ -436,6 +476,44 @@ mod tests {
             p.x_mm,
             p.y_mm
         );
+    }
+
+    #[test]
+    fn ring_snaps_to_the_anchors_inside_and_to_the_scale_outside() {
+        let c = [100.0, 100.0];
+        let at = |degrees: f32, distance: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            [c[0] + sin * distance, c[1] - cos * distance]
+        };
+        // Ankerstriche, Mitte, Skala, Bahn des Griffs, weit außen.
+        assert_eq!(ring_angle(c, at(-52.0, 50.0), 100.0, false), (-45.0, 45.0));
+        assert_eq!(ring_angle(c, at(-52.0, 10.0), 100.0, false), (-45.0, 45.0));
+        assert_eq!(ring_angle(c, at(-52.0, 105.0), 100.0, false), (-50.0, 5.0));
+        assert_eq!(ring_angle(c, at(-53.0, 115.0), 100.0, false), (-55.0, 5.0));
+        assert_eq!(ring_angle(c, at(-52.0, 300.0), 100.0, false), (-50.0, 5.0));
+        assert_eq!(ring_angle(c, at(-52.0, 115.0), 100.0, true), (-45.0, 15.0));
+        assert_eq!(ring_angle(c, at(0.0, 115.0), 100.0, false).0, 0.0);
+        assert_eq!(ring_angle(c, at(-179.9, 115.0), 100.0, false).0, 180.0);
+    }
+
+    #[test]
+    fn ring_surrounds_the_motif_and_stays_visible() {
+        assert_eq!(
+            ring_radius([120.0, 160.0], 300.0, [900.0, 600.0], 14.0),
+            116.0
+        );
+        assert_eq!(ring_radius([4.0, 4.0], 300.0, [900.0, 600.0], 14.0), 70.0);
+        // Nahe am Rand kleiner, aber greifbar.
+        assert_eq!(
+            ring_radius([120.0, 160.0], 106.0, [900.0, 600.0], 14.0),
+            80.0
+        );
+        assert_eq!(
+            ring_radius([120.0, 160.0], 20.0, [900.0, 600.0], 14.0),
+            60.0
+        );
+        let largest = ring_radius([3000.0, 4000.0], 300.0, [900.0, 600.0], 14.0);
+        assert!((largest * RING_ORBIT - 286.0).abs() < 0.01);
     }
 
     #[test]

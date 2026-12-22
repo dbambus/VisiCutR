@@ -1,7 +1,7 @@
 # Lasercutter, Rotationseinheit und Kamera
 
 **Datei → Lasercutter** wählt den aktiven Lasercutter, **Datei →
-Einstellungen …** (⌘, bzw. Strg+,; unter macOS auch im App-Menü) verwaltet
+Einstellungen …** (⌘E bzw. Strg+E) verwaltet
 mehrere LTT iLaser 4000:
 Name, Hostname, Port, Rotationseinheit, Kamera-URL, Kamerakalibrierung,
 Nullpunkt unten links und den Hinweis nach dem Senden. Andere

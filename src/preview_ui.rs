@@ -25,6 +25,8 @@ pub enum Action {
 pub struct Camera {
     pub shown: bool,
     pub loading: bool,
+    /// ⟳ anbieten; nicht, wenn das Bild von selbst läuft.
+    pub refreshable: bool,
     /// Auf das Bett entzerrtes Bild, wenn eingeblendet und geladen.
     pub picture: Option<egui::TextureId>,
 }
@@ -1008,7 +1010,7 @@ fn camera_bar(ui: &mut egui::Ui, camera: &Camera) -> Option<Action> {
         |ui| {
             if camera.loading {
                 ui.spinner();
-            } else if camera.shown
+            } else if camera.refreshable
                 && ui
                     .button("⟳")
                     .on_hover_text(tr("Kamerabild aktualisieren"))

@@ -52,11 +52,18 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   Passwort gehen als HTTP-Basic-Anmeldung mit, nur wenn beides gesetzt ist.
   Das Passwort liegt in der Geräteliste (`devices.json`), die unter macOS und
   Linux nur der eigene Benutzer lesen darf (Rechte 0600), unter Windows im
-  privaten Profilordner; Exporte lassen es immer weg. **Aktualisierung (ms)** (VisiCut
-  „Zeiten (ms) Kamera“) holt bei eingeblendetem Bild nach jeder Pause (mindestens
-  50 ms) ein neues, 0 lädt nur beim Einblenden und mit ⇧⌘K; nach Fehlern
-  mit wachsendem Abstand ab 10 s. VisiCut-Geräte mit Zeiten 0 (dort 50 ms)
-  bleiben hier beim Einzelbild.
+  privaten Profilordner; Exporte lassen es immer weg. **Automatisch
+  aktualisieren** (VisiCut „Zeiten (ms) Kamera“) holt bei eingeblendetem Bild
+  nach jeder Pause (mindestens 50 ms) ein neues; ausgeschaltet lädt es nur
+  beim Einblenden und mit ⟳ bzw. ⇧⌘K. Nach Fehlern geht es mit wachsendem
+  Abstand ab 10 s weiter. VisiCut-Geräte mit Zeiten 0 (dort 50 ms) bleiben
+  hier beim Einzelbild.
+- **Stream**: Liefert die Kamera-URL einen MJPEG-Stream (bei mjpg-streamer
+  `?action=stream` statt `?action=snapshot`), läuft das Bild von selbst.
+  VisiCutR entzerrt immer nur das neueste Bild, höchstens 10 je Sekunde. Die
+  Kalibrierung gilt weiter, wenn der Stream dieselbe Bildgröße hat wie das
+  Kalibrierfoto. Läuft das Bild von selbst (Stream oder automatische
+  Aktualisierung), entfällt ⟳.
 - **Kalibrieren**: Im Kalibrierdialog die Kalibrierseite als Projekt öffnen
   und auf Restmaterial markieren (je Marker ein 10-mm-Kreuz mit
   Zählstrichen wie in VisiCut). Danach ein Foto aufnehmen, die nummerierten

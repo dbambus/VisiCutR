@@ -1,6 +1,7 @@
 //! Camera background for the bed: port of VisiCut's Homography.java.
 //! A homography maps bed positions (mm) to camera pixels; the corrected image
 //! samples the camera picture for every bed position.
+use crate::camera_stream::{self, Frames};
 pub use crate::device::Lens;
 use crate::device::{CameraCalibration, LaserDevice};
 use crate::{i18n::tr, tr};
@@ -37,6 +38,8 @@ pub enum CameraError {
         picture: [u32; 2],
         calibrated: [u32; 2],
     },
+    /// The camera stream stopped delivering pictures.
+    StreamEnded,
 }
 
 impl fmt::Display for CameraError {
@@ -74,6 +77,7 @@ impl fmt::Display for CameraError {
                 picture = format!("{} × {} px", picture[0], picture[1]),
                 calibrated = format!("{} × {} px", calibrated[0], calibrated[1])
             ),
+            Self::StreamEnded => tr("Der Kamera-Stream liefert keine Bilder mehr").to_string(),
         };
         f.write_str(&text)
     }
@@ -146,32 +150,81 @@ fn basic_auth(user: &str, password: &str) -> Option<String> {
     })
 }
 
-/// [`fetch`] with optional HTTP authentication `(user, password)`.
+/// Sends the request; the whole answer must arrive within `timeout`.
+fn request(
+    url: &str,
+    credentials: Option<(&str, &str)>,
+    timeout: Duration,
+) -> Result<ureq::http::Response<ureq::Body>, CameraError> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+    let mut request = agent.get(url);
+    if let Some(header) = credentials.and_then(|(user, password)| basic_auth(user, password)) {
+        request = request.header("Authorization", header);
+    }
+    request.call().map_err(|error| CameraError::Http {
+        url: url.into(),
+        error,
+    })
+}
+
+/// Boundary between the pictures if the answer is an MJPEG stream.
+fn stream_boundary(response: &ureq::http::Response<ureq::Body>) -> Option<String> {
+    let kind = response.headers().get("content-type")?.to_str().ok()?;
+    camera_stream::boundary(kind)
+}
+
+/// Opens the MJPEG stream of `device` for at most `timeout`.
+pub(crate) fn open_stream(
+    device: &LaserDevice,
+    timeout: Duration,
+) -> Result<Frames<impl Read + use<>>, CameraError> {
+    let login = (&*device.camera_user, &*device.camera_password);
+    let response = request(camera_url(device)?, Some(login), timeout)?;
+    let boundary = stream_boundary(&response).ok_or(CameraError::StreamEnded)?;
+    Ok(Frames::new(
+        response.into_body().into_reader(),
+        boundary,
+        camera_stream::MAX_PICTURE,
+    ))
+}
+
+/// [`fetch`] with optional HTTP authentication `(user, password)`. Of an
+/// MJPEG stream it returns the first picture.
 pub fn fetch_with(
     url: &str,
     limit: u64,
     credentials: Option<(&str, &str)>,
 ) -> Result<Vec<u8>, CameraError> {
+    fetch_live(url, limit, credentials).map(|(bytes, _)| bytes)
+}
+
+/// [`fetch_with`]; also tells whether the URL is an MJPEG stream.
+fn fetch_live(
+    url: &str,
+    limit: u64,
+    credentials: Option<(&str, &str)>,
+) -> Result<(Vec<u8>, bool), CameraError> {
     if url.starts_with("http://") || url.starts_with("https://") {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .build()
-            .into();
-        let mut request = agent.get(url);
-        if let Some(header) = credentials.and_then(|(user, password)| basic_auth(user, password)) {
-            request = request.header("Authorization", header);
+        let mut response = request(url, credentials, Duration::from_secs(20))?;
+        if let Some(boundary) = stream_boundary(&response) {
+            let picture = Frames::new(response.into_body().into_reader(), boundary, limit)
+                .next_frame()
+                .map_err(CameraError::Io)?;
+            return Ok((picture, true));
         }
-        let http = |error| CameraError::Http {
-            url: url.into(),
-            error,
-        };
-        let mut response = request.call().map_err(http)?;
         return response
             .body_mut()
             .with_config()
             .limit(limit)
             .read_to_vec()
-            .map_err(http);
+            .map(|bytes| (bytes, false))
+            .map_err(|error| CameraError::Http {
+                url: url.into(),
+                error,
+            });
     }
     let path = url.strip_prefix("file://").unwrap_or(url);
     let mut bytes = Vec::new();
@@ -186,7 +239,7 @@ pub fn fetch_with(
     if bytes.len() as u64 > limit {
         return Err(CameraError::FileTooLarge(path.into()));
     }
-    Ok(bytes)
+    Ok((bytes, false))
 }
 
 pub fn transform(h: &Matrix, p: [f64; 2]) -> [f64; 2] {
@@ -628,7 +681,8 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, CameraError> {
         .map_err(CameraError::Unreadable)
 }
 
-pub fn capture(device: &LaserDevice) -> Result<RgbaImage, CameraError> {
+/// The camera URL of `device` if it may be fetched.
+fn camera_url(device: &LaserDevice) -> Result<&str, CameraError> {
     let url = device.camera_url.trim();
     if url.is_empty() {
         return Err(CameraError::NoUrl(device.name.clone()));
@@ -640,11 +694,21 @@ pub fn capture(device: &LaserDevice) -> Result<RgbaImage, CameraError> {
     if !test_file && !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(CameraError::NotHttp(url.into()));
     }
-    decode(&fetch_with(
-        url,
-        30 * 1024 * 1024,
+    Ok(url)
+}
+
+pub fn capture(device: &LaserDevice) -> Result<RgbaImage, CameraError> {
+    capture_live(device).map(|(picture, _)| picture)
+}
+
+/// [`capture`]; also tells whether the camera URL is an MJPEG stream.
+fn capture_live(device: &LaserDevice) -> Result<(RgbaImage, bool), CameraError> {
+    let (bytes, live) = fetch_live(
+        camera_url(device)?,
+        camera_stream::MAX_PICTURE,
         Some((&device.camera_user, &device.camera_password)),
-    )?)
+    )?;
+    Ok((decode(&bytes)?, live))
 }
 
 /// Connected area of equal pixels (dark or light) with its bounding box.
@@ -1297,9 +1361,24 @@ pub fn tracked_mapping(
     })
 }
 
-/// Camera picture projected onto the bed.
+/// Camera picture projected onto the bed and whether the camera URL is an
+/// MJPEG stream (then [`crate::camera_stream::Stream`] delivers the rest).
 pub fn background_image(
     device: &LaserDevice,
+    bed_width_mm: f64,
+    bed_height_mm: f64,
+) -> Result<(RgbaImage, bool), CameraError> {
+    if device.camera_calibration.is_none() {
+        return Err(CameraError::NotCalibrated);
+    }
+    let (picture, live) = capture_live(device)?;
+    Ok((on_bed(device, &picture, bed_width_mm, bed_height_mm)?, live))
+}
+
+/// Projects a camera picture onto the bed with the calibration of `device`.
+pub(crate) fn on_bed(
+    device: &LaserDevice,
+    picture: &RgbaImage,
     bed_width_mm: f64,
     bed_height_mm: f64,
 ) -> Result<RgbaImage, CameraError> {
@@ -1307,10 +1386,9 @@ pub fn background_image(
         .camera_calibration
         .as_ref()
         .ok_or(CameraError::NotCalibrated)?;
-    let picture = capture(device)?;
-    let (mapping, _) = tracked_mapping(calibration, &picture)?;
+    let (mapping, _) = tracked_mapping(calibration, picture)?;
     Ok(correct(
-        &picture,
+        picture,
         &mapping,
         bed_width_mm,
         bed_height_mm,
@@ -1324,7 +1402,7 @@ pub fn background(
     bed_width_mm: f64,
     bed_height_mm: f64,
 ) -> Result<Vec<u8>, CameraError> {
-    encode_png(&background_image(device, bed_width_mm, bed_height_mm)?)
+    encode_png(&background_image(device, bed_width_mm, bed_height_mm)?.0)
 }
 
 /// SVG covering the bed with VisiCut's calibration marks: a 10 mm cross at

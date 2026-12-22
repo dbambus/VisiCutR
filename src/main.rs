@@ -3409,7 +3409,9 @@ impl VisiCutR {
             Command::Redo => self.history.can_redo() && !self.busy(),
             Command::ExportPlf => self.textures.active.is_some() && !self.busy(),
             Command::ToggleCamera => self.devices.has_camera(),
-            Command::RefreshCamera => self.devices.camera_shown() && !self.devices.camera_loading(),
+            Command::RefreshCamera => {
+                self.devices.camera_refreshable() && !self.devices.camera_loading()
+            }
             Command::Remnants => self.devices.has_camera() && !self.busy(),
             Command::ZoomIn => self.canvas.zoom < workspace::ZOOM_MAX,
             Command::ZoomOut => self.canvas.zoom > workspace::ZOOM_MIN,
@@ -4375,7 +4377,7 @@ impl VisiCutR {
         if self.devices.has_camera() {
             groups.push((ViewGroup::Remnants, vec![Command::Remnants.title()]));
             let mut texts = vec![camera];
-            if self.devices.camera_shown() {
+            if self.devices.camera_refreshable() {
                 texts.push("⟳");
             }
             groups.push((ViewGroup::Camera, texts));
@@ -4394,7 +4396,7 @@ impl VisiCutR {
         egui::Popup::menu(&more).show(|ui| {
             for group in hidden {
                 for command in group.commands() {
-                    if *command == Command::RefreshCamera && !self.devices.camera_shown() {
+                    if *command == Command::RefreshCamera && !self.devices.camera_refreshable() {
                         continue;
                     }
                     self.menu_item(ui, *command, &mut picked);
@@ -4450,7 +4452,7 @@ impl VisiCutR {
                 ViewGroup::Camera => {
                     if self.devices.camera_loading() {
                         ui.spinner();
-                    } else if self.devices.camera_shown() {
+                    } else if self.devices.camera_refreshable() {
                         chosen.extend(tool(ui, Command::RefreshCamera, "⟳"));
                     }
                     let shown = self.devices.camera_shown();
@@ -6829,6 +6831,7 @@ impl VisiCutR {
         let camera = self.devices.has_camera().then(|| preview_ui::Camera {
             shown: self.devices.camera_shown(),
             loading: self.devices.camera_loading(),
+            refreshable: self.devices.camera_refreshable(),
             picture: self.devices.camera_picture(),
         });
         egui::CentralPanel::default()

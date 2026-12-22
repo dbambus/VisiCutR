@@ -318,7 +318,7 @@ Java-Treiber am tatsächlichen Gerät erforderlich.
 ## Auftragsvorschau und Dauer
 
 Die Vorschau entsteht aus den für den Job verwendeten Konturen und
-Schwarz/Weiß-Rasterpixeln. Schnittkonturen erscheinen rot, Gravurpixel blau und Markierkonturen violett.
+Schwarz/Weiß-Rasterpixeln. Schnittkonturen erscheinen rot, Gravurpixel blau und Markierkonturen grün.
 Die Schätzung verwendet die quantisierten Vektorwege und die tatsächlichen
 Rasterzeilen einschließlich Overscan, nomineller Rückfahrt und Durchgängen.
 Rasterzeilen erhalten wie im Java-Treiber einen Zuschlag von 0,1 Sekunden,

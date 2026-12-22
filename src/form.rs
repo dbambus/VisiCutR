@@ -121,38 +121,29 @@ pub fn bold(size: f32) -> egui::FontId {
 /// Bereich wie „Process“ in Bambu Studio: graue Kopfleiste über die volle
 /// Breite, darunter der Inhalt mit Rand.
 pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    panel_header(ui, title, |_| {});
+    section_with(ui, title, |_| {}, add)
+}
+
+/// [`section`] mit Elementen rechts in der Kopfleiste.
+pub fn section_with<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    header: impl FnOnce(&mut egui::Ui),
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    panel_header(ui, title, header);
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: 14,
             right: 14,
-            top: 8,
-            bottom: 10,
+            top: 6,
+            bottom: 8,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
         })
         .inner
-}
-
-/// Gruppentitel wie „Layer height ———“: fett, rechts eine dünne Linie.
-pub fn group(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title)
-                .strong()
-                .size(13.5)
-                .color(Color32::from_gray(30)),
-        );
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
-            egui::Sense::hover(),
-        );
-        ui.painter()
-            .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, DIVIDER));
-    });
 }
 
 /// Zahlenfeld, das Dezimalpunkt und Dezimalkomma annimmt; für alle
@@ -266,6 +257,148 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner;
     ui.add_space(4.0);
     inner
+}
+
+/// Schwarz oder Weiß, je nachdem, was auf `fill` besser lesbar ist.
+fn text_on(fill: Color32) -> Color32 {
+    let c = egui::Rgba::from(fill);
+    let luminance = 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b();
+    if luminance > 0.25 {
+        Color32::from_gray(20)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Karte mit farbigem Kopf: Symbol, fetter Titel, rechts `note` und ein
+/// Winkel. Ein Klick auf den Kopf liefert `true`; ob die Karte offen ist
+/// (`open`), entscheidet der Aufrufer in `add`. `idle`: hat nichts zu tun,
+/// blass und zugeklappt nur der Kopf.
+pub fn color_card(
+    ui: &mut egui::Ui,
+    color: Color32,
+    icon: crate::object_bar::Icon,
+    (title, note): (&str, &str),
+    open: bool,
+    idle: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    const HEADER_HEIGHT: f32 = 28.0;
+    const RADIUS: u8 = 7;
+    let color = if idle {
+        color.lerp_to_gamma(Color32::WHITE, 0.85)
+    } else {
+        color
+    };
+    let body = open || !idle;
+    let card = egui::Frame::new()
+        .stroke(Stroke::new(1.0, color))
+        .corner_radius(RADIUS)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (rect, response) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), HEADER_HEIGHT),
+                Sense::click(),
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::CollapsingHeader,
+                    ui.is_enabled(),
+                    open,
+                    title,
+                )
+            });
+            let fill = if response.hovered() || response.has_focus() {
+                color.lerp_to_gamma(Color32::BLACK, 0.12)
+            } else {
+                color
+            };
+            let text = if idle {
+                Color32::from_gray(75)
+            } else {
+                text_on(color)
+            };
+            let painter = ui.painter();
+            painter.rect_filled(
+                rect,
+                CornerRadius {
+                    nw: RADIUS,
+                    ne: RADIUS,
+                    sw: if body { 0 } else { RADIUS },
+                    se: if body { 0 } else { RADIUS },
+                },
+                fill,
+            );
+            let center = rect.center().y;
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 20.0, center),
+                Vec2::splat(25.0),
+            );
+            crate::object_bar::paint(painter, icon, icon_rect, text);
+            painter.text(
+                egui::pos2(rect.left() + 38.0, center),
+                egui::Align2::LEFT_CENTER,
+                title,
+                bold(16.0),
+                text,
+            );
+            let x = rect.right() - 16.0;
+            let dy = if open { -2.5 } else { 2.5 };
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(x - 5.0, center - dy),
+                    egui::pos2(x, center + dy),
+                    egui::pos2(x + 5.0, center - dy),
+                ],
+                Stroke::new(1.6, text),
+            ));
+            painter.text(
+                egui::pos2(x - 13.0, center),
+                egui::Align2::RIGHT_CENTER,
+                note,
+                egui::FontId::proportional(13.0),
+                text,
+            );
+            if body {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 4,
+                        bottom: 7,
+                    })
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.set_width(ui.available_width());
+                        add(ui);
+                    });
+            }
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        });
+    card.inner
+}
+
+/// „?“ im Kreis; die Erklärung erscheint beim Überfahren.
+pub fn help(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+    let color = Color32::from_gray(75);
+    ui.painter()
+        .circle(rect.center(), 8.5, Color32::WHITE, Stroke::new(1.0, color));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        bold(12.0),
+        color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::Help)
+        .on_hover_ui(|ui| {
+            ui.set_max_width(320.0);
+            add(ui);
+        });
 }
 
 /// Zeile wie `LabeledContent`: Bezeichnung links, Bedienelement rechtsbündig.
@@ -413,7 +546,7 @@ pub fn top_icon(ui: &mut egui::Ui, icon: crate::object_bar::Icon) -> egui::Respo
 pub fn panel_header(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let response = egui::Frame::new()
         .fill(HEADER)
-        .inner_margin(egui::Margin::symmetric(12, 7))
+        .inner_margin(egui::Margin::symmetric(12, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -905,6 +1038,91 @@ mod tests {
             }
             assert_eq!(value, 0.5, "{text}");
         }
+    }
+
+    #[test]
+    fn color_cards_report_clicks_on_the_header_only() {
+        let ctx = egui::Context::default();
+        apply_fonts(&ctx);
+        apply_style(&ctx);
+        let run = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut clicked = false;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        clicked = color_card(
+                            ui,
+                            ACCENT,
+                            crate::object_bar::Icon::Cut,
+                            ("Schneiden", "2"),
+                            false,
+                            false,
+                            |ui| {
+                                ui.label("Inhalt");
+                            },
+                        );
+                    });
+            });
+            clicked
+        };
+        let click = |pos: Pos2| {
+            run(pointer(pos, None));
+            run(pointer(pos, Some(true)));
+            run(pointer(pos, Some(false)))
+        };
+        run(Vec::new());
+        assert!(click(Pos2::new(100.0, 16.0)));
+        assert!(!click(Pos2::new(100.0, 45.0)));
+    }
+
+    /// Wie das Größenschild am Teil: ein Klick öffnet das Aufklappfeld eines
+    /// anderen Knopfs, und es bleibt offen, bis man daneben klickt.
+    #[test]
+    fn a_click_elsewhere_can_open_the_popup_of_a_button() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("popup");
+        let label = Rect::from_min_size(Pos2::new(400.0, 300.0), Vec2::new(100.0, 26.0));
+        let run = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let button = ui.button("Position");
+                    egui::Popup::from_toggle_button_response(&button)
+                        .id(id)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| ui.label("Inhalt"));
+                    if ui
+                        .interact(label, ui.id().with("label"), Sense::click())
+                        .clicked()
+                    {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                });
+            });
+        };
+        let click = |pos: Pos2| {
+            run(pointer(pos, None));
+            run(pointer(pos, Some(true)));
+            run(pointer(pos, Some(false)));
+            for _ in 0..3 {
+                run(Vec::new());
+            }
+        };
+        run(Vec::new());
+        click(label.center());
+        assert!(egui::Popup::is_id_open(&ctx, id));
+        click(Pos2::new(600.0, 500.0));
+        assert!(!egui::Popup::is_id_open(&ctx, id));
     }
 
     #[test]

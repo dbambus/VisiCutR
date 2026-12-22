@@ -242,6 +242,15 @@ fn overscan(operation: Operation, speed_percent: f32) -> f32 {
 /// order, and the objects of each processing step; their steps are merged
 /// into one LTT job per operation.
 fn collect_parts(project: &Project) -> Result<(Vec<Project>, Vec<Part>), LttError> {
+    let (views, parts) = assigned_parts(project)?;
+    if parts.is_empty() {
+        return Err(LttError::NothingSelected);
+    }
+    Ok((views, parts))
+}
+
+/// Like [`collect_parts`], but nothing to process is no error.
+fn assigned_parts(project: &Project) -> Result<(Vec<Project>, Vec<Part>), LttError> {
     let views: Vec<Project> = project
         .all_parts()
         .iter()
@@ -291,15 +300,13 @@ fn collect_parts(project: &Project) -> Result<(Vec<Project>, Vec<Part>), LttErro
             }
         }
     }
-    if parts.is_empty() {
-        return Err(LttError::NothingSelected);
-    }
     Ok((views, parts))
 }
 
 /// The objects in the colours of their processing without preparing the
 /// job: cut and mark as outlines, engravings as drawn (what the raster
-/// burns). Shown on the canvas while assigning; covers `Project::bounds`
+/// burns). Objects no rule selects are dashed in grey, they are not lasered.
+/// Shown on the canvas while assigning; covers `Project::bounds`
 /// like `preview_png`.
 pub fn processing_preview(project: &Project) -> Result<Vec<u8>, LttError> {
     processing_preview_sized(project, 1600.0, 2.0)
@@ -313,7 +320,11 @@ pub fn processing_preview_sized(
     max_px: f32,
     min_line_px: f32,
 ) -> Result<Vec<u8>, LttError> {
-    let (views, parts) = collect_parts(project)?;
+    let (views, parts) = assigned_parts(project)?;
+    let unmatched: Vec<Vec<usize>> = views.iter().map(crate::mapping::unmatched).collect();
+    if parts.is_empty() && unmatched.iter().all(Vec::is_empty) {
+        return Err(LttError::NothingSelected);
+    }
     let [x, y, width, height] = project.bounds();
     let frame = Frame {
         x,
@@ -327,6 +338,28 @@ pub fn processing_preview_sized(
         (frame.height * scale).ceil().max(1.0) as u32,
     )
     .ok_or(LttError::PreviewFailed)?;
+    // Not lasered: below everything else.
+    for (view, objects) in views.iter().zip(&unmatched) {
+        if objects.is_empty() {
+            continue;
+        }
+        let mut source = view.clone();
+        source.steps.clear();
+        source.ignore_filters.clear();
+        source.svg = crate::selection::filter(&view.svg, objects)?;
+        match geometry::contours(&source) {
+            Ok(paths) => draw_contours(
+                &mut preview,
+                frame,
+                &paths,
+                UNMATCHED,
+                (0.35 * scale).max(min_line_px),
+                Some(3.0 * min_line_px.max(1.0)),
+            ),
+            // Pictures and effects have no contours.
+            Err(_) => draw_area(&mut preview, frame, &source, UNMATCHED_AREA)?,
+        }
+    }
     // Areas first, outlines on top.
     let ordered = parts
         .iter()
@@ -349,8 +382,9 @@ pub fn processing_preview_sized(
                 &mut preview,
                 frame,
                 &part.vector_paths(&source)?,
-                part.operation,
+                operation_color(part.operation),
                 (0.35 * scale).max(min_line_px),
+                None,
             );
         }
     }
@@ -452,7 +486,7 @@ pub fn prepare_with(project: &Project, single_job: bool) -> Result<PreparedJob, 
     .ok_or(LttError::PreviewFailed)?;
     let mut steps = Vec::new();
     let mut timeline = Timeline::default();
-    let mut warnings = job_warnings(project, &parts, frame);
+    let mut warnings = job_warnings(project, &views, &parts, frame);
     for group in job_groups(&parts, single_job) {
         let mut job = JobOutput {
             body: Vec::new(),
@@ -539,8 +573,19 @@ fn max_overscan<'a>(parts: impl IntoIterator<Item = &'a Part>) -> f32 {
 }
 
 /// Hints for the whole order: rotary clearance, experimental settings.
-fn job_warnings(project: &Project, parts: &[Part], frame: Frame) -> Vec<String> {
+fn job_warnings(project: &Project, views: &[Project], parts: &[Part], frame: Frame) -> Vec<String> {
     let mut warnings = Vec::new();
+    for view in views {
+        let count = crate::mapping::unmatched(view).len();
+        if count > 0 {
+            let hint = crate::mapping::unmatched_hint(count);
+            warnings.push(if views.len() > 1 && !view.part_name.is_empty() {
+                format!("{}: {hint}", view.part_name)
+            } else {
+                hint
+            });
+        }
+    }
     if project.cuts_off() {
         warnings.push(
             tr("Das Motiv ist größer als der Bauraum: Nur der Teil auf dem Bett wird gelasert, der Rest wird abgeschnitten.")
@@ -961,7 +1006,14 @@ fn check_vector_paths(
     if estimated_bytes > 256 * 1024 * 1024 {
         return Err(LttError::VectorJobTooLarge);
     }
-    draw_contours(job.preview, job.frame, paths, part.operation, 1.6);
+    draw_contours(
+        job.preview,
+        job.frame,
+        paths,
+        operation_color(part.operation),
+        1.6,
+        None,
+    );
     for point in paths.iter().flatten() {
         if !point[0].is_finite()
             || !point[1].is_finite()
@@ -1497,12 +1549,16 @@ fn shape_converter(path: &[geometry::Point]) -> Option<([f64; 2], Vec<[f64; 2]>)
     (!moves.is_empty()).then_some((start, moves))
 }
 
+/// Objects that are not lasered because no rule selects them.
+const UNMATCHED: [u8; 3] = [140, 140, 140];
+const UNMATCHED_AREA: [u8; 3] = [205, 205, 205];
+
 fn operation_color(operation: Operation) -> [u8; 3] {
     match operation {
         Operation::Cut => [220, 52, 52],
         Operation::Engrave => [35, 113, 210],
         Operation::Engrave3d => [222, 140, 30],
-        Operation::Mark => [142, 68, 210],
+        Operation::Mark => [20, 130, 60],
     }
 }
 
@@ -1586,15 +1642,16 @@ fn draw_contours(
     preview: &mut tiny_skia::Pixmap,
     frame: Frame,
     paths: &[geometry::Contour],
-    operation: Operation,
+    [r, g, b]: [u8; 3],
     width_px: f32,
+    dash_px: Option<f32>,
 ) {
     let sx = preview.width() as f32 / frame.width;
     let sy = preview.height() as f32 / frame.height;
     let mut paint = tiny_skia::Paint::default();
-    let [r, g, b] = operation_color(operation);
     paint.set_color_rgba8(r, g, b, 255);
     paint.anti_alias = true;
+    let dash = dash_px.and_then(|d| tiny_skia::StrokeDash::new(vec![d, d], 0.0));
     for path in paths {
         let mut builder = tiny_skia::PathBuilder::new();
         for (i, point) in path.iter().enumerate() {
@@ -1612,6 +1669,7 @@ fn draw_contours(
                 &paint,
                 &tiny_skia::Stroke {
                     width: width_px,
+                    dash: dash.clone(),
                     ..Default::default()
                 },
                 tiny_skia::Transform::identity(),
@@ -3565,6 +3623,83 @@ mod tests {
             "{cut:?}"
         );
         assert_eq!(at(77.0, 40.0).alpha(), 0);
+    }
+
+    #[test]
+    fn objects_without_a_rule_are_grey_and_named_before_sending() {
+        let rule = |color: &str| {
+            Some(vec![crate::mapping::Filter {
+                attribute: crate::mapping::Attribute::Color,
+                value: color.into(),
+                compare: false,
+                inverted: false,
+            }])
+        };
+        let mut p = Project {
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 100.0,
+            height_mm: 50.0,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><path d="M5 10 L95 10" stroke="#ff0000"/><path d="M5 40 L95 40" stroke="#000000"/></svg>"##.into(),
+            steps: vec![crate::project::JobStep {
+                filters: rule("#ff0000"),
+                ..crate::project::JobStep::new(Operation::Cut)
+            }],
+            ..Default::default()
+        };
+        // Painted pixels in a band around a line, with their colour.
+        let line = |p: &Project, y_mm: f32| {
+            let image = tiny_skia::Pixmap::decode_png(&processing_preview(p).unwrap()).unwrap();
+            let y = (y_mm * image.width() as f32 / 100.0) as u32;
+            (0..image.width())
+                .map(|x| image.pixel(x, y).unwrap().demultiply())
+                .filter(|c| c.alpha() > 200)
+                .map(|c| (c.red(), c.green(), c.blue()))
+                .collect::<Vec<_>>()
+        };
+        let red = line(&p, 10.0);
+        let grey = line(&p, 40.0);
+        assert!(red.iter().all(|c| *c == (220, 52, 52)));
+        assert!(grey.iter().all(|c| *c == (140, 140, 140)));
+        // Dashed: about half of the solid line.
+        assert!(grey.len() > red.len() / 4 && grey.len() < red.len() * 3 / 4);
+        let hint = crate::mapping::unmatched_hint(1);
+        assert_eq!(prepare(&p).unwrap().warnings, std::slice::from_ref(&hint));
+        // The part that is not the active one is named too.
+        let mut two = p.clone();
+        two.part_name = "Rahmen".into();
+        let mut other = two.active();
+        other.name = "Innen".into();
+        other.y_mm = 100.0;
+        other.steps.clear();
+        two.add_part(other).unwrap();
+        assert_eq!(prepare(&two).unwrap().warnings, [format!("Rahmen: {hint}")]);
+        // Nothing matches at all: still shown in grey, but nothing to send.
+        let mut none = p.clone();
+        none.steps[0].filters = rule("#00ff00");
+        assert!(!line(&none, 10.0).is_empty());
+        assert!(matches!(prepare(&none), Err(LttError::NothingSelected)));
+        // A picture has no contours: a grey area, the red line stays red.
+        let mut pixels = tiny_skia::Pixmap::new(4, 4).unwrap();
+        pixels.fill(tiny_skia::Color::BLACK);
+        let data = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pixels.encode_png().unwrap(),
+        );
+        let mut picture = p.clone();
+        picture.svg = p.svg.replace(
+            r##"<path d="M5 40 L95 40" stroke="#000000"/>"##,
+            &format!(r#"<image x="5" y="30" width="20" height="15" href="data:image/png;base64,{data}"/>"#),
+        );
+        assert!(line(&picture, 10.0).iter().all(|c| *c == (220, 52, 52)));
+        assert!(line(&picture, 40.0).contains(&(205, 205, 205)));
+        // The rest is cut: nothing left over.
+        p.steps.push(crate::project::JobStep {
+            rest: true,
+            ..crate::project::JobStep::new(Operation::Cut)
+        });
+        assert!(line(&p, 40.0).iter().all(|c| *c == (220, 52, 52)));
+        assert!(prepare(&p).unwrap().warnings.is_empty());
     }
 
     #[test]

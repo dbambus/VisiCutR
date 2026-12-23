@@ -43,6 +43,30 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   Eingeblendet erscheint es auch im Reiter „Vorschau“ unter der Simulation;
   der Schalter **Kamerabild anzeigen** und ⟳ stehen dort ebenfalls.
   Das FAU-Kamerabild ist nur im FAU-Netz erreichbar.
+- **Reststücke erkennen …** (neben **Kamera**) zeigt die Umrisse von
+  Materialresten im Kamerabild. **Motive platzieren** legt alle geladenen
+  Motive darauf, ohne über Kanten oder Löcher zu ragen. Durchgerechnet werden
+  alle Ecken und viele Reihenfolgen, die besten werden weiter verbessert. Es
+  gewinnt die Anordnung, bei der am meisten passt, dann die mit großem freiem
+  Rechteck und wenig Verschnitt zwischen den Teilen.
+  - **Reststück**: „Automatisch“ nimmt das kleinste, auf das alles passt,
+    sonst mehrere. Ein bestimmtes wählt man in der Liste oder bei offenem
+    Fenster per Klick auf dem Bett (noch ein Klick hebt die Wahl auf).
+    Bei mehreren Dateien hat jede ihr eigenes Ziel; der Klick gilt für das
+    gewählte Motiv. „Nicht verschieben“ lässt eine Datei liegen, die
+    übrigen werden um sie herum platziert.
+  - **Abstand** gilt zwischen den Teilen, zur Materialkante der
+    **Sicherheitsabstand** der Erkennung.
+  - **Drehen**: „An Kanten ausrichten“ (Vorgabe) legt die Teile parallel zu den
+    Kanten, auch bei schräg liegenden Reststücken (ganze Grad). „Keine
+    Drehung“ erhält etwa die Richtung der Holzmaserung.
+  - **Jede Datei als Ganzes platzieren**: Aus werden ringsum ausgeschnittene
+    Teile einzeln gelegt, Gravuren und Löcher darin bleiben bei ihrem Teil,
+    auch noch nicht zugeordnete. Liegt eine Gruppe über mehreren Teilen,
+    bleiben diese zusammen, ebenso reine Gravuren. Vorgabe: an bei mehreren Dateien, aus
+    bei einer.
+  - Was nicht passt, liegt danach rechts neben dem Bett. Widerrufen (⌘Z)
+    stellt die vorige Lage wieder her.
 - **Kamera-Einstellungen** (Einstellungen → Lasercutter → Kamera, aufgebaut
   wie VisiCuts Dialog): **Suchen** neben der Kamera-URL findet VisiCam-Kameras
   im lokalen Netz (UDP-Rundsendung „VisiCamDiscover“ an Port 8888, drei

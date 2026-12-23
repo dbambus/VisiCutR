@@ -5,6 +5,19 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
 
 ## 1.0.7 – unveröffentlicht
 
+- **Motive auf Reststücken platzieren:** „Reststücke erkennen“ legt die
+  geladenen Motive jetzt auf Wunsch selbst auf die erkannten Reststücke.
+  Gerechnet wird mit den echten Umrissen, auch bei schrägen Kanten,
+  Einbuchtungen und Löchern. Die Teile kommen dicht in eine Ecke, sodass ein
+  möglichst großer Rest bleibt, und parallel zu den Kanten, auch wenn das
+  Reststück schräg liegt. Das Reststück lässt sich für jede Datei einzeln in
+  der Liste oder per Klick auf dem Bett wählen; sonst wird das kleinste
+  ausreichende benutzt. „Nicht verschieben“ lässt eine Datei liegen, die
+  übrigen werden um sie herum platziert.
+  Abstand und Drehung sind einstellbar.
+  Gravuren und Löcher bleiben bei ihrem Teil, auch noch nicht zugeordnete.
+  Was nirgends passt, liegt
+  danach rechts neben dem Bett und wird gemeldet.
 - **Neue Standardregel:** Schwarz und Bilder gravieren, Rot schneiden, Grün
   markieren, Blau ignorieren. Die bisherige Regel (Blau gravieren) steht
   weiter unter den Vorlagen; eigene Vorlagen und Projekte ändern sich nicht.

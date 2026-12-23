@@ -3,6 +3,7 @@
 //! new document whose user units are bed millimetres, so object numbers,
 //! assignments and rules keep working; new elements are appended after it.
 use crate::{
+    geometry::Contour,
     i18n::tr,
     project::{JobStep, Operation, Project},
     selection, svg,
@@ -443,6 +444,30 @@ impl Default for NestSettings {
             rotation: NestRotation::Quarter,
         }
     }
+}
+
+/// Settings for placing the motif on detected remnants ([`nest_into`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RemnantSettings {
+    /// Distance between parts.
+    pub gap_mm: f64,
+    /// How parts may be turned.
+    pub rotation: NestRotation,
+    /// Every file keeps the arrangement of its objects; otherwise loose cut
+    /// pieces of a file are placed one by one.
+    pub whole_files: bool,
+}
+
+/// Where a file goes when placing on remnants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    /// Wherever it fits best.
+    #[default]
+    Any,
+    /// Only on the remnant with this index.
+    Remnant(usize),
+    /// Stays where it is; the others are placed around it.
+    Stay,
 }
 
 /// Outcome of a nesting run.
@@ -1179,35 +1204,12 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
         return Err(ComposeError::NoParts);
     }
     let instances = nesting_order(&pieces, &raster, settings.quantity)?;
-    let (mut placements, missing) = place_instances(&pieces, &raster, instances, settings);
+    let (placements, missing) = place_instances(&pieces, &raster, instances, settings);
     if placements.is_empty() {
         return Err(ComposeError::NothingFits);
     }
-    // Output in drawing order of the parts so object numbers stay ordered.
-    placements.sort_by_key(|p| p.0);
-    let mut nested = Vec::new();
-    let mut first = 0;
-    for (file, (view, shared)) in files.iter().zip(&shared).enumerate() {
-        let own: Vec<Placement> = placements
-            .iter()
-            .filter(|p| owner[p.0] == file)
-            .map(|&(index, x, y, orientation)| (index - first, x, y, orientation))
-            .collect();
-        first += shared.parts.len();
-        if own.is_empty() {
-            continue;
-        }
-        let NestedBody {
-            body,
-            bounds,
-            new_ids,
-        } = nested_body(view, shared, &own)?;
-        let mut result = with_document(view, &body, bounds)?;
-        remap(&mut result, |old| {
-            new_ids.get(old).cloned().unwrap_or_default()
-        });
-        nested.push((file, result));
-    }
+    let placed = placements.len();
+    let mut nested = placed_files(&files, &shared, &owner, placements, false)?;
     let mut result = if files.len() == 1 {
         nested
             .pop()
@@ -1230,9 +1232,350 @@ pub fn nest(project: &Project, settings: &NestSettings) -> Result<Nested, Compos
     }
     Ok(Nested {
         project: result,
-        placed: placements.len(),
+        placed,
         missing,
     })
+}
+
+/// The files with their placed copies, each with its number in `files`; a
+/// file without any is left out. `owner` is the file of every part. With
+/// `move_whole` a file placed once as a whole without turning only moves,
+/// so its text stays editable.
+fn placed_files(
+    files: &[Project],
+    shared: &[Parts],
+    owner: &[usize],
+    mut placements: Vec<Placement>,
+    move_whole: bool,
+) -> Result<Vec<(usize, Project)>, ComposeError> {
+    // Output in drawing order of the parts so object numbers stay ordered.
+    placements.sort_by_key(|p| p.0);
+    let mut nested = Vec::new();
+    let mut first = 0;
+    for (file, (view, shared)) in files.iter().zip(shared).enumerate() {
+        let own: Vec<Placement> = placements
+            .iter()
+            .filter(|p| owner[p.0] == file)
+            .map(|&(index, x, y, orientation)| (index - first, x, y, orientation))
+            .collect();
+        first += shared.parts.len();
+        if own.is_empty() {
+            continue;
+        }
+        if let [(_, x, y, orientation)] = own[..]
+            && move_whole
+            && shared.parts.len() == 1
+            && orientation.degrees == 0
+        {
+            let mut moved = view.clone();
+            moved.x_mm += (x - orientation.min[0]) as f32;
+            moved.y_mm += (y - orientation.min[1]) as f32;
+            nested.push((file, moved));
+            continue;
+        }
+        let NestedBody {
+            body,
+            bounds,
+            new_ids,
+        } = nested_body(view, shared, &own)?;
+        let mut result = with_document(view, &body, bounds)?;
+        remap(&mut result, |old| {
+            new_ids.get(old).cloned().unwrap_or_default()
+        });
+        nested.push((file, result));
+    }
+    Ok(nested)
+}
+
+/// Places the motif on detected remnants by its real outlines: nothing
+/// reaches over an edge or into a hole. Pieces lie close together in a corner
+/// so that the largest possible rest stays usable (see [`crate::arrange`]).
+/// What belongs together stays together: holes and engravings with the piece
+/// around them, engravings outside any piece with each other. Pieces that fit
+/// nowhere are put to the right of the bed, nothing is dropped. The inserted
+/// outlines of the remnants themselves stay where they are.
+pub fn nest_into(
+    project: &Project,
+    remnants: &[crate::remnant::Remnant],
+    targets: &[Target],
+    settings: &RemnantSettings,
+) -> Result<Nested, ComposeError> {
+    if !settings.gap_mm.is_finite() || settings.gap_mm < 0.0 {
+        return Err(ComposeError::NegativeGap);
+    }
+    if remnants.is_empty() {
+        return Err(ComposeError::NothingFits);
+    }
+    let mut all = project.all_parts();
+    let mut files = Vec::new();
+    let mut shared = Vec::new();
+    // Place of every file in the list of parts.
+    let mut position = Vec::new();
+    let mut outlines = Vec::new();
+    let mut owner = Vec::new();
+    let mut goals = Vec::new();
+    let mut staying = Vec::new();
+    for (index, part) in all.iter().enumerate() {
+        if crate::remnant::is_outline_part(&part.svg) {
+            continue;
+        }
+        let view = project.part_view(part);
+        let mut file = parts(&view)?;
+        if file.parts.is_empty() {
+            continue;
+        }
+        let goal = match targets.get(index).copied().unwrap_or_default() {
+            Target::Stay => {
+                staying.extend(connected(&view, file.parts, true)?.1);
+                continue;
+            }
+            Target::Remnant(remnant) if remnant >= remnants.len() => {
+                return Err(ComposeError::NothingFits);
+            }
+            Target::Remnant(remnant) => Some(remnant),
+            Target::Any => None,
+        };
+        let (pieces, lines) = connected(&view, file.parts, settings.whole_files)?;
+        goals.extend(std::iter::repeat_n(goal, pieces.len()));
+        owner.extend(std::iter::repeat_n(files.len(), pieces.len()));
+        file.parts = pieces;
+        outlines.extend(lines);
+        files.push(view);
+        shared.push(file);
+        position.push(index);
+    }
+    if files.is_empty() {
+        return Err(ComposeError::NoMotif);
+    }
+    if outlines.len() > MAX_COPIES {
+        return Err(ComposeError::TooManyParts);
+    }
+    let spots = crate::arrange::arrange_to(
+        &outlines,
+        &goals,
+        remnants,
+        &staying,
+        settings.gap_mm,
+        settings.rotation,
+    );
+    let placed = spots.iter().flatten().count();
+    if placed == 0 {
+        return Err(ComposeError::NothingFits);
+    }
+    // Beside the bed in columns, right of what stays there.
+    let bed_height = project.bed_height_mm as f64;
+    let mut column = staying
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|p| p[0])
+        .fold(project.bed_width_mm as f64, f64::max)
+        + APPEND_GAP_MM;
+    let (mut y, mut width) = (0.0, 0.0f64);
+    let mut placements: Vec<Placement> = Vec::new();
+    for (index, spot) in spots.iter().enumerate() {
+        if let Some(spot) = spot {
+            placements.push((index, spot.x, spot.y, spot.orientation));
+            continue;
+        }
+        let points: Vec<[f64; 2]> = outlines[index].iter().flatten().copied().collect();
+        let orientation = turned(&points, 0);
+        let [w, h] = orientation.size;
+        if y > 0.0 && y + h > bed_height {
+            column += width + APPEND_GAP_MM;
+            (y, width) = (0.0, 0.0);
+        }
+        placements.push((index, column, y, orientation));
+        y += h + APPEND_GAP_MM;
+        width = width.max(w);
+    }
+    for (file, moved) in placed_files(&files, &shared, &owner, placements, true)? {
+        all[position[file]] = moved.active();
+    }
+    let mut result = project.clone();
+    result.set_all_parts(all, project.active_part);
+    result.validate_document()?;
+    if settings.gap_mm == 0.0 {
+        result.remove_duplicate_lines = true;
+    }
+    Ok(Nested {
+        project: result,
+        placed,
+        missing: spots.len() - placed,
+    })
+}
+
+/// Joins the parts of a file that must keep their arrangement and returns
+/// them with their lines on the bed (mm). Only objects that are processed
+/// take up space, unless there are none.
+fn connected(
+    view: &Project,
+    parts: Vec<Part>,
+    whole: bool,
+) -> Result<(Vec<Part>, Vec<Vec<Contour>>), ComposeError> {
+    let mut processed = objects_with(view, |_| true)?;
+    if !processed.contains(&true) {
+        processed.fill(true);
+    }
+    let cut = objects_with(view, |o| o == Operation::Cut)?;
+    let lines: Vec<Vec<Contour>> = parts
+        .iter()
+        .map(|part| {
+            let objects: Vec<usize> = part
+                .objects
+                .iter()
+                .copied()
+                .filter(|o| processed[*o])
+                .collect();
+            part_lines(view, &objects)
+        })
+        .collect();
+    let groups: Vec<Vec<usize>> = if whole {
+        vec![(0..parts.len()).collect()]
+    } else {
+        separate_pieces(view, &parts, &lines, &cut)
+    };
+    let mut parts: Vec<Option<Part>> = parts.into_iter().map(Some).collect();
+    let mut joined = Vec::new();
+    let mut outlines = Vec::new();
+    for group in groups {
+        let members: Vec<Part> = group.iter().filter_map(|p| parts[*p].take()).collect();
+        let Some(part) = Part::whole(members) else {
+            continue;
+        };
+        let mut outline: Vec<Contour> = group
+            .iter()
+            .flat_map(|p| lines[*p].iter().cloned())
+            .collect();
+        if outline.is_empty() {
+            let [x, y, w, h] = part.bounds;
+            outline.push(vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]);
+        }
+        joined.push(part);
+        outlines.push(outline);
+    }
+    Ok((joined, outlines))
+}
+
+/// Which parts of a file (by index) are placed together. Only what is cut out
+/// all around is a piece of its own; everything else stays exactly where it is
+/// on its piece, whether it is processed or not. An element lying on several
+/// pieces (a group of engravings) keeps these together. Processed drawings
+/// outside any piece stay one drawing. `lines` are those of the processed
+/// objects of every part.
+fn separate_pieces(
+    view: &Project,
+    parts: &[Part],
+    lines: &[Vec<Contour>],
+    cut: &[bool],
+) -> Vec<Vec<usize>> {
+    let (cutting, others): (Vec<usize>, Vec<usize>) =
+        (0..parts.len()).partition(|p| parts[*p].objects.iter().any(|o| cut[*o]));
+    let cut_lines: Vec<Vec<Contour>> = cutting.iter().map(|p| lines[*p].clone()).collect();
+    let mut pieces: Vec<Vec<usize>> = Vec::new();
+    let mut loose = Vec::new();
+    for group in crate::arrange::groups(&cut_lines) {
+        let members = group.members.iter().map(|m| cutting[*m]);
+        if group.solid {
+            pieces.push(members.collect());
+        } else {
+            loose.extend(members);
+        }
+    }
+    let joined = |members: &[usize]| -> Vec<Contour> {
+        members.iter().flat_map(|p| lines[*p].clone()).collect()
+    };
+    let areas: Vec<Vec<Contour>> = pieces.iter().map(|p| joined(p)).collect();
+    // A part of every area by which its piece is found after joining.
+    let anchors: Vec<usize> = pieces.iter().map(|p| p[0]).collect();
+    let mut stray = Vec::new();
+    for part in others {
+        let processed = !lines[part].is_empty();
+        let own = if processed {
+            lines[part].clone()
+        } else {
+            part_lines(view, &parts[part].objects)
+        };
+        // A frame around everything that is not processed (page, guide)
+        // does not hold the pieces together, a picture does.
+        let covers = processed
+            || parts[part]
+                .pieces
+                .iter()
+                .any(|piece| view.svg[piece.body.clone()].contains("<image"));
+        let below = crate::arrange::lies_on(&own, covers, &areas);
+        if let Some((first, rest)) = below.split_first() {
+            let home = |pieces: &[Vec<usize>], area: usize| {
+                pieces.iter().position(|p| p.contains(&anchors[area]))
+            };
+            let Some(mut target) = home(&pieces, *first) else {
+                continue;
+            };
+            pieces[target].push(part);
+            for other in rest {
+                if let Some(from) = home(&pieces, *other)
+                    && from != target
+                {
+                    let moved = std::mem::take(&mut pieces[from]);
+                    pieces[target].extend(moved);
+                    pieces.remove(from);
+                    if from < target {
+                        target -= 1;
+                    }
+                }
+            }
+        } else if processed {
+            loose.push(part);
+        } else {
+            stray.push((part, own));
+        }
+    }
+    if !loose.is_empty() {
+        pieces.push(loose);
+    }
+    // Not processed and on no piece: takes no room, moves with the nearest.
+    let areas: Vec<Vec<Contour>> = pieces.iter().map(|p| joined(p)).collect();
+    for (part, own) in stray {
+        match crate::arrange::nearest(&own, &areas) {
+            Some(piece) => pieces[piece].push(part),
+            None => pieces.push(vec![part]),
+        }
+    }
+    for piece in &mut pieces {
+        piece.sort_unstable();
+    }
+    pieces.sort_by_key(|p| p[0]);
+    pieces
+}
+
+/// Lines of the objects on the bed in mm; images count as rectangles.
+fn part_lines(view: &Project, objects: &[usize]) -> Vec<Contour> {
+    if objects.is_empty() {
+        return Vec::new();
+    }
+    // All at once is much faster, but fails with images among them.
+    let together = selection::filter(&view.svg, objects).ok().and_then(|svg| {
+        crate::geometry::contours(&Project {
+            svg,
+            x_mm: 0.0,
+            y_mm: 0.0,
+            steps: Vec::new(),
+            ..view.clone()
+        })
+        .ok()
+    });
+    let mut lines = together.unwrap_or_else(|| {
+        objects
+            .iter()
+            .flat_map(|o| crate::geometry::object_outline(view, *o).unwrap_or_default())
+            .collect()
+    });
+    for point in lines.iter_mut().flatten() {
+        point[0] += view.x_mm as f64;
+        point[1] += view.y_mm as f64;
+    }
+    lines.retain(|l| !l.is_empty());
+    lines
 }
 
 /// A placed copy: (part, x, y, orientation).
@@ -1897,21 +2240,30 @@ impl Parts {
 
 /// Objects processed by an engrave or 3D engrave step, by object index.
 fn raster_objects(project: &Project) -> Result<Vec<bool>, ComposeError> {
+    objects_with(project, Operation::is_raster)
+}
+
+/// Objects processed by a step whose operation satisfies `wanted`, by object
+/// index.
+fn objects_with(
+    project: &Project,
+    wanted: impl Fn(Operation) -> bool,
+) -> Result<Vec<bool>, ComposeError> {
     let count = selection::objects(&project.svg)?.len();
     if project.steps.is_empty() {
-        return Ok(vec![project.operation.is_raster(); count]);
+        return Ok(vec![wanted(project.operation); count]);
     }
-    let mut raster = vec![false; count];
+    let mut found = vec![false; count];
     for (step, selected) in project.steps.iter().zip(crate::mapping::resolve(project)?) {
-        if step.operation.is_raster() {
+        if wanted(step.operation) {
             for object in selected {
-                if let Some(flag) = raster.get_mut(object) {
+                if let Some(flag) = found.get_mut(object) {
                     *flag = true;
                 }
             }
         }
     }
-    Ok(raster)
+    Ok(found)
 }
 
 /// Total length of the union of Y ranges, with an optional extra range.
@@ -1936,14 +2288,14 @@ fn covered(ranges: &[[f64; 2]], extra: Option<[f64; 2]>) -> f64 {
 /// A way to place a part: turned by `degrees` clockwise about the origin,
 /// its enclosing rectangle starts at `min` and has `size` (mm).
 #[derive(Clone, Copy, Debug)]
-struct Orientation {
-    degrees: i32,
-    min: [f64; 2],
-    size: [f64; 2],
+pub(crate) struct Orientation {
+    pub(crate) degrees: i32,
+    pub(crate) min: [f64; 2],
+    pub(crate) size: [f64; 2],
 }
 
 /// Enclosing rectangle of the points turned by whole degrees.
-fn turned(points: &[[f64; 2]], degrees: i32) -> Orientation {
+pub(crate) fn turned(points: &[[f64; 2]], degrees: i32) -> Orientation {
     let (sin, cos) = (degrees as f64).to_radians().sin_cos();
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
@@ -1993,7 +2345,7 @@ fn orientations(part: &Part, rotation: NestRotation) -> Vec<Orientation> {
 }
 
 /// Convex hull (counter-clockwise) of the points.
-fn convex_hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+pub(crate) fn convex_hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     points.dedup();
     if points.len() < 3 {
@@ -3350,6 +3702,286 @@ mod tests {
         assert!((p.height_mm - 10.0).abs() < 0.1, "{}", p.height_mm);
         assert!(p.svg.contains("rotate(-30)"));
         ltt::prepare(p).unwrap();
+    }
+
+    fn remnant(outline: &[[f64; 2]]) -> crate::remnant::Remnant {
+        let n = outline.len();
+        let double: f64 = (0..n)
+            .map(|i| {
+                let (a, b) = (outline[i], outline[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum();
+        crate::remnant::Remnant {
+            outline: outline.to_vec(),
+            holes: Vec::new(),
+            area_mm2: double.abs() / 2.0,
+        }
+    }
+
+    const ON_REMNANTS: RemnantSettings = RemnantSettings {
+        gap_mm: 1.0,
+        rotation: NestRotation::Quarter,
+        whole_files: false,
+    };
+
+    /// Two plates 90 mm apart, the first with a hole and an engraving.
+    fn plates() -> Project {
+        Project {
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" width="150mm" height="40mm" viewBox="0 0 150 40"><rect width="60" height="40" fill="none" stroke="#ff0000" stroke-width="0.1"/><rect x="110" width="40" height="40" fill="none" stroke="#ff0000" stroke-width="0.1"/><circle cx="10" cy="10" r="4" fill="none" stroke="#ff0000" stroke-width="0.1"/><rect x="30" y="20" width="20" height="10" fill="#0000ff"/></svg>"##.into(),
+            x_mm: 300.0,
+            y_mm: 200.0,
+            width_mm: 150.0,
+            height_mm: 40.0,
+            steps: vec![
+                JobStep { objects: vec![0, 1, 2], ..JobStep::new(Operation::Cut) },
+                JobStep { objects: vec![3], ..JobStep::new(Operation::Engrave) },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pieces_move_onto_the_remnant_with_what_lies_inside_them() {
+        let project = plates();
+        let sheet = remnant(&[[20.0, 30.0], [125.0, 30.0], [125.0, 75.0], [20.0, 75.0]]);
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        let p = &nested.project;
+        // Hole, engraving and plate keep their distances.
+        let bounds = |object: usize| {
+            let lines = part_lines(p, &[object]);
+            let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for [x, y] in lines.into_iter().flatten() {
+                b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+            }
+            b
+        };
+        let cut = &p.steps[0].objects;
+        let engraved = &p.steps[1].objects;
+        assert_eq!((cut.len(), engraved.len()), (3, 1));
+        for object in cut.iter().chain(engraved) {
+            let [x0, y0, x1, y1] = bounds(*object);
+            assert!(x0 > 19.9 && y0 > 29.9 && x1 < 125.1 && y1 < 75.1);
+        }
+        let plate = cut
+            .iter()
+            .map(|o| bounds(*o))
+            .find(|b| (b[2] - b[0] - 60.0).abs() < 0.1 || (b[3] - b[1] - 60.0).abs() < 0.1)
+            .unwrap();
+        let [x0, y0, x1, y1] = bounds(engraved[0]);
+        assert!(x0 > plate[0] && y0 > plate[1] && x1 < plate[2] && y1 < plate[3]);
+        ltt::prepare(p).unwrap();
+        // As a whole the drawing is too long.
+        let whole = RemnantSettings {
+            whole_files: true,
+            ..ON_REMNANTS
+        };
+        let sheet = remnant(&[[20.0, 30.0], [125.0, 30.0], [125.0, 75.0], [20.0, 75.0]]);
+        assert!(matches!(
+            nest_into(&project, &[sheet], &[], &whole),
+            Err(ComposeError::NothingFits)
+        ));
+    }
+
+    /// Centre of an object on the bed and the length of its longer side.
+    fn centre(p: &Project, object: usize) -> [f64; 2] {
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for [x, y] in part_lines(p, &[object]).into_iter().flatten() {
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
+    }
+
+    /// Four plates with a square engraving each, off-centre by (15, 5).
+    fn engraved_plates(engravings: &str, steps: Vec<JobStep>) -> Project {
+        let plates: String = (0..4)
+            .map(|i| {
+                format!(
+                    r##"<rect id="plate{i}" x="{}" width="60" height="30" fill="none" stroke="#ff0000" stroke-width="0.1"/>"##,
+                    i * 70
+                )
+            })
+            .collect();
+        Project {
+            svg: format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="270mm" height="30mm" viewBox="0 0 270 30">{plates}{engravings}</svg>"#
+            ),
+            width_mm: 270.0,
+            height_mm: 30.0,
+            steps,
+            ..Default::default()
+        }
+    }
+
+    fn engraving(i: usize) -> String {
+        format!(
+            r##"<rect id="engraving{i}" x="{}" y="17" width="6" height="6" fill="#000000"/>"##,
+            i * 70 + 42
+        )
+    }
+
+    /// Every engraving lies on its plate where it was, turned with it.
+    fn check_engravings(p: &Project) {
+        let ids: Vec<String> = selection::objects(&p.svg)
+            .unwrap()
+            .into_iter()
+            .map(|o| o.label)
+            .collect();
+        let find = |name: String| ids.iter().position(|id| id.contains(&name)).unwrap();
+        for i in 0..4 {
+            let plate = centre(p, find(format!("plate{i}")));
+            let engraving = centre(p, find(format!("engraving{i}")));
+            let distance = (engraving[0] - plate[0]).hypot(engraving[1] - plate[1]);
+            assert!(
+                (distance - 15f64.hypot(5.0)).abs() < 0.05,
+                "Gravur {i}: {distance} mm von der Plattenmitte"
+            );
+        }
+    }
+
+    #[test]
+    fn engravings_stay_on_their_piece_even_if_not_assigned() {
+        let cut = JobStep {
+            objects: vec![0, 1, 2, 3],
+            ..JobStep::new(Operation::Cut)
+        };
+        let engrave = JobStep {
+            objects: vec![4, 5, 6, 7],
+            ..JobStep::new(Operation::Engrave)
+        };
+        let single: String = (0..4).map(engraving).collect();
+        let sheet = remnant(&[[20.0, 30.0], [170.0, 60.0], [150.0, 160.0], [0.0, 130.0]]);
+        for rotation in [
+            NestRotation::None,
+            NestRotation::Quarter,
+            NestRotation::Free,
+        ] {
+            let settings = RemnantSettings {
+                rotation,
+                ..ON_REMNANTS
+            };
+            for steps in [vec![cut.clone()], vec![cut.clone(), engrave.clone()]] {
+                let project = engraved_plates(&single, steps);
+                let nested =
+                    nest_into(&project, std::slice::from_ref(&sheet), &[], &settings).unwrap();
+                // Every plate is a piece of its own, the engraving part of it.
+                assert_eq!(nested.placed + nested.missing, 4);
+                check_engravings(&nested.project);
+            }
+        }
+        // A frame around the page that is not processed changes nothing.
+        let framed = single.clone()
+            + r#"<rect id="page" width="270" height="30" fill="none" stroke="black" stroke-width="0.1"/>"#;
+        let project = engraved_plates(&framed, vec![cut]);
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
+        assert_eq!(nested.placed + nested.missing, 4);
+        check_engravings(&nested.project);
+    }
+
+    #[test]
+    fn files_go_to_their_own_remnants_or_stay() {
+        let plate = |name: &str, x: f32, y: f32| {
+            crate::project::Part {
+            name: name.into(),
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><rect width="60" height="40" fill="none" stroke="#ff0000" stroke-width="0.1"/></svg>"##.into(),
+            x_mm: x,
+            y_mm: y,
+            width_mm: 60.0,
+            height_mm: 40.0,
+            steps: vec![JobStep { objects: vec![0], ..JobStep::new(Operation::Cut) }],
+            ..Project::default().active()
+        }
+        };
+        let mut project = Project::default();
+        // The third lies in the corner of the second remnant already.
+        project.set_all_parts(
+            vec![
+                plate("A", 0.0, 0.0),
+                plate("B", 10.0, 10.0),
+                plate("C", 200.0, 0.0),
+            ],
+            1,
+        );
+        let square = |x: f64| remnant(&[[x, 0.0], [x + 150.0, 0.0], [x + 150.0, 90.0], [x, 90.0]]);
+        let sheets = [square(0.0), square(200.0), square(400.0)];
+        let on = |p: &Project| -> Vec<usize> {
+            p.all_parts()
+                .iter()
+                .map(|p| (p.x_mm / 200.0) as usize)
+                .collect()
+        };
+        let targets = [Target::Remnant(2), Target::Remnant(1), Target::Stay];
+        let nested = nest_into(&project, &sheets, &targets, &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        assert_eq!(on(&nested.project), [2, 1, 1]);
+        let all = nested.project.all_parts();
+        assert_eq!(all[2], project.all_parts()[2]);
+        let (b, c) = (&all[1], &all[2]);
+        assert!(
+            b.x_mm >= c.x_mm + c.width_mm + 0.9 || b.y_mm >= c.y_mm + c.height_mm + 0.9,
+            "{} {}",
+            b.x_mm,
+            b.y_mm
+        );
+        // Nothing left to place.
+        assert!(matches!(
+            nest_into(&project, &sheets, &[Target::Stay; 3], &ON_REMNANTS),
+            Err(ComposeError::NoMotif)
+        ));
+    }
+
+    #[test]
+    fn a_group_of_engravings_keeps_its_pieces_together() {
+        let cut = JobStep {
+            objects: vec![0, 1, 2, 3],
+            ..JobStep::new(Operation::Cut)
+        };
+        // Engravings of plates 1 to 3 in one group.
+        let grouped = format!(
+            "{}<g>{}{}{}</g>",
+            engraving(0),
+            engraving(1),
+            engraving(2),
+            engraving(3)
+        );
+        let project = engraved_plates(&grouped, vec![cut]);
+        let sheet = remnant(&[[0.0, 0.0], [300.0, 0.0], [300.0, 100.0], [0.0, 100.0]]);
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        check_engravings(&nested.project);
+    }
+
+    #[test]
+    fn an_engraved_drawing_is_not_torn_apart() {
+        let project = Project {
+            steps: Vec::new(),
+            operation: Operation::Engrave,
+            ..plates()
+        };
+        let sheet = remnant(&[[10.0, 10.0], [170.0, 10.0], [170.0, 60.0], [10.0, 60.0]]);
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (1, 0));
+        // Only moved: drawing and size are untouched.
+        assert_eq!(nested.project.svg, project.svg);
+        assert_eq!(nested.project.width_mm, 150.0);
+        assert!(nested.project.x_mm < 25.0 && nested.project.y_mm < 25.0);
+    }
+
+    #[test]
+    fn pieces_without_room_are_put_beside_the_bed() {
+        let project = plates();
+        let sheet = remnant(&[[20.0, 30.0], [70.0, 30.0], [70.0, 75.0], [20.0, 75.0]]);
+        // The outlines were inserted as a part before; they stay in place.
+        let with_outlines =
+            crate::remnant::add_part(&project, std::slice::from_ref(&sheet)).unwrap();
+        let nested = nest_into(&with_outlines, &[sheet], &[], &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (1, 1));
+        let all = nested.project.all_parts();
+        assert_eq!(all[1], with_outlines.all_parts()[1]);
+        assert_eq!(selection::objects(&all[0].svg).unwrap().len(), 4);
+        assert!(all[0].x_mm + all[0].width_mm > project.bed_width_mm);
+        assert!(all[0].x_mm < 71.0);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub mod addins;
+pub(crate) mod arrange;
 pub mod atomic;
 pub mod camera;
 pub mod camera_stream;

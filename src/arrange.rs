@@ -575,15 +575,7 @@ impl Sheet {
         let reach = (gap - EPS).ceil().max(0.0) as i32;
         let mut touched = vec![false; self.h];
         for dy in -reach..=reach {
-            // Zwischen den nächsten Kanten zweier Zellen liegt eine weniger.
-            let between = f64::from((dy.abs() - 1).max(0));
-            let side = if gap <= EPS {
-                0
-            } else {
-                ((gap * gap - between * between).max(0.0).sqrt() - EPS)
-                    .ceil()
-                    .max(0.0) as i32
-            };
+            let side = reach_beside(gap, dy);
             for [row, start, length] in &stamp.runs {
                 let y = py as i32 + row + dy;
                 if y < 0 || y >= self.h as i32 {
@@ -639,6 +631,8 @@ struct Fill {
 
 struct Arranger<'a> {
     parts: &'a [Vec<Contour>],
+    /// Was schon auf dem Bett liegt.
+    fixed: &'a [Vec<Contour>],
     /// Fläche der Teile in Zellen.
     areas: Vec<usize>,
     /// Drehungen je Teil im Koordinatensystem der Fläche.
@@ -738,6 +732,19 @@ impl Random {
     }
 }
 
+/// So viele Zellen neben einem Teil bleiben `dy` Zeilen weiter frei, damit
+/// der Abstand `gap` (in Zellen) eingehalten ist.
+fn reach_beside(gap: f64, dy: i32) -> i32 {
+    if gap <= EPS {
+        return 0;
+    }
+    // Zwischen den nächsten Kanten zweier Zellen liegt eine weniger.
+    let between = f64::from((dy.abs() - 1).max(0));
+    ((gap * gap - between * between).max(0.0).sqrt() - EPS)
+        .ceil()
+        .max(0.0) as i32
+}
+
 /// Eine Ansicht der Fläche: gedreht und gespiegelt, gefüllt von oben links.
 struct View {
     frame: i32,
@@ -760,6 +767,7 @@ impl<'a> Arranger<'a> {
     fn new(
         parts: &'a [Vec<Contour>],
         regions: &[Remnant],
+        fixed: &'a [Vec<Contour>],
         gap_mm: f64,
         rotation: NestRotation,
     ) -> Self {
@@ -794,6 +802,7 @@ impl<'a> Arranger<'a> {
             .collect();
         let mut arranger = Self {
             parts,
+            fixed,
             areas: Vec::new(),
             turns,
             rotation,
@@ -983,7 +992,57 @@ impl<'a> Arranger<'a> {
         for [a, b] in edges {
             cross(a, b, [w, h], false, |x, y| mask.cells[y * w + x] = false);
         }
+        for part in self.fixed {
+            self.keep_clear(&mut mask, &rotate_all(part, -frame), [e[0], e[1]]);
+        }
         ([e[0], e[1]], mask)
+    }
+
+    /// Nimmt die Fläche der Linien und den Abstand darum aus der Maske, deren
+    /// linke obere Ecke bei `origin` liegt.
+    fn keep_clear(&self, mask: &mut Mask, lines: &[Contour], origin: [f64; 2]) {
+        if lines.iter().all(Vec::is_empty) {
+            return;
+        }
+        let e = extent(lines);
+        let far = |i: usize, size: usize| {
+            e[i] > origin[i] + (size as f64 + self.gap) * self.cell
+                || e[i + 2] < origin[i] - self.gap * self.cell
+        };
+        if far(0, mask.w) || far(1, mask.h) {
+            return;
+        }
+        // Im selben Raster, damit die Zellen aufeinander liegen.
+        let first = [0, 1].map(|i| ((e[i] - origin[i]) / self.cell).floor());
+        let corner = [0, 1].map(|i| origin[i] + first[i] * self.cell);
+        let size = [0, 1].map(|i| cells(e[i + 2] - corner[i], self.cell));
+        let (own, _) = silhouette(&in_cells(lines, corner, self.cell), size);
+        let reach = (self.gap - EPS).ceil().max(0.0) as i64;
+        for (row, line) in own.cells.chunks(own.w).enumerate() {
+            let mut runs = Vec::new();
+            let mut x = 0;
+            while x < own.w {
+                let length = line[x..].iter().take_while(|c| **c).count();
+                if length > 0 {
+                    runs.push((x as i64, length as i64));
+                }
+                x += length + 1;
+            }
+            for dy in -reach..=reach {
+                let y = first[1] as i64 + row as i64 + dy;
+                if y < 0 || y >= mask.h as i64 {
+                    continue;
+                }
+                let side = reach_beside(self.gap, dy as i32) as i64;
+                for (start, length) in &runs {
+                    let from = first[0] as i64 + start - side;
+                    let to = (from + length + 2 * side).clamp(0, mask.w as i64) as usize;
+                    let from = from.clamp(0, to as i64) as usize;
+                    let y = y as usize * mask.w;
+                    mask.cells[y + from..y + to].fill(false);
+                }
+            }
+        }
     }
 
     /// Die Plätze eines Versuchs auf dem Bett.
@@ -1117,15 +1176,58 @@ struct Attempt {
     score: Score,
 }
 
-/// Verteilt die Teile (Linien in mm) auf die Flächen. Zwischen Teilen bleibt
-/// `gap_mm` frei. `None` für Teile, die nirgends mehr passen.
-pub(crate) fn arrange(
+/// Wie [`arrange`], aber mit Ziel je Teil: `Some` nennt die einzige Fläche,
+/// auf die es darf. Diese Teile kommen zuerst, die übrigen in den Rest.
+pub(crate) fn arrange_to(
     parts: &[Vec<Contour>],
+    targets: &[Option<usize>],
     regions: &[Remnant],
+    fixed: &[Vec<Contour>],
     gap_mm: f64,
     rotation: NestRotation,
 ) -> Vec<Option<Spot>> {
-    let arranger = Arranger::new(parts, regions, gap_mm, rotation);
+    let mut spots = vec![None; parts.len()];
+    let mut fixed = fixed.to_vec();
+    for target in (0..regions.len()).map(Some).chain([None]) {
+        let members: Vec<usize> = (0..parts.len()).filter(|p| targets[*p] == target).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let own: Vec<Vec<Contour>> = members.iter().map(|p| parts[*p].clone()).collect();
+        let allowed = target.map_or(regions, |r| &regions[r..=r]);
+        let found = arrange(&own, allowed, &fixed, gap_mm, rotation);
+        for (part, spot) in members.into_iter().zip(found) {
+            if let Some(spot) = &spot {
+                fixed.push(on_spot(&parts[part], spot));
+            }
+            spots[part] = spot;
+        }
+    }
+    spots
+}
+
+/// Die Linien eines Teils an seinem Platz auf dem Bett.
+fn on_spot(part: &[Contour], spot: &Spot) -> Vec<Contour> {
+    let o = &spot.orientation;
+    let shift = [spot.x - o.min[0], spot.y - o.min[1]];
+    let mut lines = rotate_all(part, o.degrees);
+    for p in lines.iter_mut().flatten() {
+        *p = [p[0] + shift[0], p[1] + shift[1]];
+    }
+    lines
+}
+
+/// Verteilt die Teile (Linien in mm) auf die Flächen. Zwischen Teilen und zu
+/// dem, was schon auf dem Bett liegt (`fixed`), bleibt `gap_mm` frei. `None`
+/// für Teile, die nirgends mehr passen.
+fn arrange(
+    parts: &[Vec<Contour>],
+    regions: &[Remnant],
+    fixed: &[Vec<Contour>],
+    gap_mm: f64,
+    rotation: NestRotation,
+) -> Vec<Option<Spot>> {
+    let arranger = Arranger::new(parts, regions, fixed, gap_mm, rotation);
     let everything: Vec<usize> = (0..parts.len()).collect();
     let mut spots = vec![None; parts.len()];
     let total: usize = arranger.areas.iter().sum();
@@ -1299,13 +1401,67 @@ mod tests {
     fn parts_go_into_a_corner_and_leave_the_largest_rest() {
         let regions = [region(rect(20.0, 30.0, 200.0, 100.0), vec![])];
         let parts = [vec![rect(500.0, 0.0, 50.0, 100.0)]];
-        let spots = arrange(&parts, &regions, 1.0, NestRotation::Quarter);
+        let spots = arrange(&parts, &regions, &[], 1.0, NestRotation::Quarter);
         assert_eq!(check(&parts, &regions, 1.0, &spots), 1);
         // Hochkant an einer kurzen Seite bleiben 149 × 100 mm frei.
         let spot = spots[0].unwrap();
         assert_eq!(spot.orientation.size, [50.0, 100.0]);
         assert!((spot.y - 30.0).abs() < 1e-6);
         assert!((spot.x - 20.0).abs() < 1e-6 || (spot.x - 170.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_part_goes_to_its_own_target_around_what_is_there() {
+        let regions = [
+            region(rect(0.0, 0.0, 200.0, 100.0), vec![]),
+            region(
+                rotate_all(&[rect(300.0, 0.0, 200.0, 100.0)], 12)[0].clone(),
+                vec![],
+            ),
+        ];
+        let parts: Vec<Vec<Contour>> = [[60.0, 40.0], [80.0, 50.0], [50.0, 50.0], [30.0, 90.0]]
+            .iter()
+            .map(|[w, h]| vec![rect(0.0, 0.0, *w, *h)])
+            .collect();
+        // Liegt schon mitten auf der ersten Fläche.
+        let there = vec![rect(90.0, 0.0, 20.0, 100.0)];
+        let targets = [Some(1), Some(0), Some(1), None];
+        for (rotation, gap) in [
+            (NestRotation::Quarter, 0.0),
+            (NestRotation::Free, 1.0),
+            (NestRotation::Free, 3.0),
+        ] {
+            let fixed = std::slice::from_ref(&there);
+            let spots = arrange_to(&parts, &targets, &regions, fixed, gap, rotation);
+            for (part, spot) in spots.iter().enumerate() {
+                let spot = spot.unwrap_or_else(|| panic!("Teil {part} fehlt"));
+                if let Some(target) = targets[part] {
+                    assert_eq!(usize::from(spot.x > 250.0), target, "Teil {part}");
+                }
+            }
+            // Mit dem liegenden Teil zusammen geprüft.
+            let mut all = parts.clone();
+            all.push(there.clone());
+            let mut spots = spots;
+            let points: Vec<[f64; 2]> = there[0].clone();
+            spots.push(Some(Spot {
+                x: 90.0,
+                y: 0.0,
+                orientation: turned(&points, 0),
+            }));
+            assert_eq!(check(&all, &regions, gap, &spots), 5);
+        }
+        // Kein Platz am Ziel: nicht auf eine andere Fläche.
+        let big = [vec![rect(0.0, 0.0, 95.0, 95.0)]];
+        let spots = arrange_to(
+            &big,
+            &[Some(0)],
+            &regions,
+            &[there],
+            1.0,
+            NestRotation::Free,
+        );
+        assert!(spots[0].is_none());
     }
 
     #[test]
@@ -1336,7 +1492,7 @@ mod tests {
             vec![rect(0.0, 0.0, 50.0, 50.0)],
         ];
         for rotation in [NestRotation::Quarter, NestRotation::Free] {
-            let spots = arrange(&parts, &regions, 2.0, rotation);
+            let spots = arrange(&parts, &regions, &[], 2.0, rotation);
             assert_eq!(check(&parts, &regions, 2.0, &spots), 4, "{rotation:?}");
         }
     }
@@ -1349,9 +1505,9 @@ mod tests {
             vec![rect(0.0, 0.0, 59.0, 59.0)],
             vec![rect(0.0, 0.0, 59.0, 59.0)],
         ];
-        let quarter = arrange(&parts, &regions, 1.0, NestRotation::Quarter);
+        let quarter = arrange(&parts, &regions, &[], 1.0, NestRotation::Quarter);
         assert!(check(&parts, &regions, 1.0, &quarter) < 2);
-        let free = arrange(&parts, &regions, 1.0, NestRotation::Free);
+        let free = arrange(&parts, &regions, &[], 1.0, NestRotation::Free);
         assert_eq!(check(&parts, &regions, 1.0, &free), 2);
     }
 
@@ -1386,7 +1542,7 @@ mod tests {
         ];
         // Auch ein zweites Mal, ausgehend von den schon gedrehten Teilen.
         for _ in 0..2 {
-            let spots = arrange(&parts, &regions, 1.0, NestRotation::Free);
+            let spots = arrange(&parts, &regions, &[], 1.0, NestRotation::Free);
             assert_eq!(check(&parts, &regions, 1.0, &spots), 3);
             parts = parts
                 .iter()
@@ -1415,7 +1571,7 @@ mod tests {
             vec![rect(0.0, 0.0, 48.0, 58.0)],
             vec![rect(0.0, 0.0, 58.0, 48.0)],
         ];
-        let spots = arrange(&parts, &regions, 1.0, NestRotation::Quarter);
+        let spots = arrange(&parts, &regions, &[], 1.0, NestRotation::Quarter);
         assert_eq!(check(&parts, &regions, 1.0, &spots), 2);
         assert!(
             spots
@@ -1424,7 +1580,7 @@ mod tests {
                 .all(|s| (400.0..500.0).contains(&s.x))
         );
         // Ohne Drehung passen sie dort nicht nebeneinander.
-        let spots = arrange(&parts, &regions, 1.0, NestRotation::None);
+        let spots = arrange(&parts, &regions, &[], 1.0, NestRotation::None);
         assert_eq!(check(&parts, &regions, 1.0, &spots), 2);
         assert!(spots.iter().flatten().all(|s| s.x < 300.0));
     }
@@ -1440,7 +1596,7 @@ mod tests {
             vec![rect(0.0, 0.0, 50.0, 50.0)],
             vec![rect(0.0, 0.0, 80.0, 10.0)],
         ];
-        let spots = arrange(&parts, &regions, 1.0, NestRotation::Quarter);
+        let spots = arrange(&parts, &regions, &[], 1.0, NestRotation::Quarter);
         assert_eq!(check(&parts, &regions, 1.0, &spots), 2);
         assert!(spots[2].is_none());
     }
@@ -1481,7 +1637,7 @@ mod tests {
             vec![rect(0.0, 0.0, 60.0, 40.0)],
             vec![rect(0.0, 0.0, 40.0, 40.0)],
         ];
-        let spots = arrange(&parts, &regions, 0.0, NestRotation::Quarter);
+        let spots = arrange(&parts, &regions, &[], 0.0, NestRotation::Quarter);
         assert_eq!(check(&parts, &regions, 0.0, &spots), 2);
     }
 
@@ -1512,7 +1668,7 @@ mod tests {
                 .collect();
             for rotation in [NestRotation::Quarter, NestRotation::Free] {
                 let start = std::time::Instant::now();
-                let spots = arrange(&parts, &regions, 1.0, rotation);
+                let spots = arrange(&parts, &regions, &[], 1.0, rotation);
                 let time = start.elapsed();
                 let fitted = check(&parts, &regions, 1.0, &spots);
                 println!("{count} Teile, {rotation:?}: {fitted} platziert, {time:?}");

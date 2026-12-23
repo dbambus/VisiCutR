@@ -623,7 +623,7 @@ pub fn add_part(project: &Project, remnants: &[Remnant]) -> Result<Project, Remn
 }
 
 /// Ob die Zeichnung die mit [`add_part`] eingefügten Umrisse sind.
-pub(crate) fn is_outline_part(svg: &str) -> bool {
+pub fn is_outline_part(svg: &str) -> bool {
     svg.contains(r#"<path id="remnant1""#)
 }
 

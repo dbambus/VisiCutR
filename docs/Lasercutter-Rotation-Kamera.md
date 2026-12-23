@@ -52,6 +52,9 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   - **Reststück**: „Automatisch“ nimmt das kleinste, auf das alles passt,
     sonst mehrere. Ein bestimmtes wählt man in der Liste oder bei offenem
     Fenster per Klick auf dem Bett (noch ein Klick hebt die Wahl auf).
+    Bei mehreren Dateien hat jede ihr eigenes Ziel; der Klick gilt für das
+    gewählte Motiv. „Nicht verschieben“ lässt eine Datei liegen, die
+    übrigen werden um sie herum platziert.
   - **Abstand** gilt zwischen den Teilen, zur Materialkante der
     **Sicherheitsabstand** der Erkennung.
   - **Drehen**: „An Kanten ausrichten“ (Vorgabe) legt die Teile parallel zu den

@@ -2510,6 +2510,7 @@ impl VisiCutR {
         &mut self,
         ctx: &egui::Context,
         remnants: Vec<visicut_core::remnant::Remnant>,
+        targets: Vec<visicut_core::compose::Target>,
         settings: visicut_core::compose::RemnantSettings,
     ) {
         let project = self.project.clone();
@@ -2518,7 +2519,7 @@ impl VisiCutR {
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let _ = sender.send(
-                visicut_core::compose::nest_into(&project, &remnants, &settings)
+                visicut_core::compose::nest_into(&project, &remnants, &targets, &settings)
                     .map_err(|e| e.to_string()),
             );
             repaint.request_repaint();
@@ -4810,7 +4811,7 @@ impl VisiCutR {
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
             {
-                self.remnants.click(view.to_mm(pos));
+                self.remnants.click(&self.project, view.to_mm(pos));
             }
             self.paint_bed(&painter, view);
             match self.textures.active.as_ref().map(egui::TextureHandle::id) {
@@ -4953,7 +4954,7 @@ impl VisiCutR {
             Stroke::new(1.0, Color32::from_gray(145)),
             egui::StrokeKind::Inside,
         );
-        self.remnants.paint(painter, bed, scale);
+        self.remnants.paint(painter, bed, scale, &self.project);
     }
 
     /// Motiv und übrige Teile auf dem Bett: zeichnen, wählen, verschieben,
@@ -7207,8 +7208,8 @@ impl VisiCutR {
                     remnant_ui::Action::InsertPart(remnants) => {
                         self.insert_remnants(ctx, &remnants);
                     }
-                    remnant_ui::Action::Place(remnants, settings) => {
-                        self.place_on_remnants(ctx, remnants, settings);
+                    remnant_ui::Action::Place(remnants, targets, settings) => {
+                        self.place_on_remnants(ctx, remnants, targets, settings);
                     }
                 }
             }

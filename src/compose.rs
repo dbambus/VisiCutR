@@ -458,6 +458,18 @@ pub struct RemnantSettings {
     pub whole_files: bool,
 }
 
+/// Where a file goes when placing on remnants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    /// Wherever it fits best.
+    #[default]
+    Any,
+    /// Only on the remnant with this index.
+    Remnant(usize),
+    /// Stays where it is; the others are placed around it.
+    Stay,
+}
+
 /// Outcome of a nesting run.
 pub struct Nested {
     pub project: Project,
@@ -1285,6 +1297,7 @@ fn placed_files(
 pub fn nest_into(
     project: &Project,
     remnants: &[crate::remnant::Remnant],
+    targets: &[Target],
     settings: &RemnantSettings,
 ) -> Result<Nested, ComposeError> {
     if !settings.gap_mm.is_finite() || settings.gap_mm < 0.0 {
@@ -1300,6 +1313,8 @@ pub fn nest_into(
     let mut position = Vec::new();
     let mut outlines = Vec::new();
     let mut owner = Vec::new();
+    let mut goals = Vec::new();
+    let mut staying = Vec::new();
     for (index, part) in all.iter().enumerate() {
         if crate::remnant::is_outline_part(&part.svg) {
             continue;
@@ -1309,7 +1324,19 @@ pub fn nest_into(
         if file.parts.is_empty() {
             continue;
         }
+        let goal = match targets.get(index).copied().unwrap_or_default() {
+            Target::Stay => {
+                staying.extend(connected(&view, file.parts, true)?.1);
+                continue;
+            }
+            Target::Remnant(remnant) if remnant >= remnants.len() => {
+                return Err(ComposeError::NothingFits);
+            }
+            Target::Remnant(remnant) => Some(remnant),
+            Target::Any => None,
+        };
         let (pieces, lines) = connected(&view, file.parts, settings.whole_files)?;
+        goals.extend(std::iter::repeat_n(goal, pieces.len()));
         owner.extend(std::iter::repeat_n(files.len(), pieces.len()));
         file.parts = pieces;
         outlines.extend(lines);
@@ -1323,14 +1350,27 @@ pub fn nest_into(
     if outlines.len() > MAX_COPIES {
         return Err(ComposeError::TooManyParts);
     }
-    let spots = crate::arrange::arrange(&outlines, remnants, settings.gap_mm, settings.rotation);
+    let spots = crate::arrange::arrange_to(
+        &outlines,
+        &goals,
+        remnants,
+        &staying,
+        settings.gap_mm,
+        settings.rotation,
+    );
     let placed = spots.iter().flatten().count();
     if placed == 0 {
         return Err(ComposeError::NothingFits);
     }
-    // Beside the bed in columns.
+    // Beside the bed in columns, right of what stays there.
     let bed_height = project.bed_height_mm as f64;
-    let mut column = project.bed_width_mm as f64 + APPEND_GAP_MM;
+    let mut column = staying
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|p| p[0])
+        .fold(project.bed_width_mm as f64, f64::max)
+        + APPEND_GAP_MM;
     let (mut y, mut width) = (0.0, 0.0f64);
     let mut placements: Vec<Placement> = Vec::new();
     for (index, spot) in spots.iter().enumerate() {
@@ -3705,7 +3745,7 @@ mod tests {
     fn pieces_move_onto_the_remnant_with_what_lies_inside_them() {
         let project = plates();
         let sheet = remnant(&[[20.0, 30.0], [125.0, 30.0], [125.0, 75.0], [20.0, 75.0]]);
-        let nested = nest_into(&project, &[sheet], &ON_REMNANTS).unwrap();
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
         assert_eq!((nested.placed, nested.missing), (2, 0));
         let p = &nested.project;
         // Hole, engraving and plate keep their distances.
@@ -3739,7 +3779,7 @@ mod tests {
         };
         let sheet = remnant(&[[20.0, 30.0], [125.0, 30.0], [125.0, 75.0], [20.0, 75.0]]);
         assert!(matches!(
-            nest_into(&project, &[sheet], &whole),
+            nest_into(&project, &[sheet], &[], &whole),
             Err(ComposeError::NothingFits)
         ));
     }
@@ -3823,7 +3863,8 @@ mod tests {
             };
             for steps in [vec![cut.clone()], vec![cut.clone(), engrave.clone()]] {
                 let project = engraved_plates(&single, steps);
-                let nested = nest_into(&project, std::slice::from_ref(&sheet), &settings).unwrap();
+                let nested =
+                    nest_into(&project, std::slice::from_ref(&sheet), &[], &settings).unwrap();
                 // Every plate is a piece of its own, the engraving part of it.
                 assert_eq!(nested.placed + nested.missing, 4);
                 check_engravings(&nested.project);
@@ -3833,9 +3874,61 @@ mod tests {
         let framed = single.clone()
             + r#"<rect id="page" width="270" height="30" fill="none" stroke="black" stroke-width="0.1"/>"#;
         let project = engraved_plates(&framed, vec![cut]);
-        let nested = nest_into(&project, &[sheet], &ON_REMNANTS).unwrap();
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
         assert_eq!(nested.placed + nested.missing, 4);
         check_engravings(&nested.project);
+    }
+
+    #[test]
+    fn files_go_to_their_own_remnants_or_stay() {
+        let plate = |name: &str, x: f32, y: f32| {
+            crate::project::Part {
+            name: name.into(),
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><rect width="60" height="40" fill="none" stroke="#ff0000" stroke-width="0.1"/></svg>"##.into(),
+            x_mm: x,
+            y_mm: y,
+            width_mm: 60.0,
+            height_mm: 40.0,
+            steps: vec![JobStep { objects: vec![0], ..JobStep::new(Operation::Cut) }],
+            ..Project::default().active()
+        }
+        };
+        let mut project = Project::default();
+        // The third lies in the corner of the second remnant already.
+        project.set_all_parts(
+            vec![
+                plate("A", 0.0, 0.0),
+                plate("B", 10.0, 10.0),
+                plate("C", 200.0, 0.0),
+            ],
+            1,
+        );
+        let square = |x: f64| remnant(&[[x, 0.0], [x + 150.0, 0.0], [x + 150.0, 90.0], [x, 90.0]]);
+        let sheets = [square(0.0), square(200.0), square(400.0)];
+        let on = |p: &Project| -> Vec<usize> {
+            p.all_parts()
+                .iter()
+                .map(|p| (p.x_mm / 200.0) as usize)
+                .collect()
+        };
+        let targets = [Target::Remnant(2), Target::Remnant(1), Target::Stay];
+        let nested = nest_into(&project, &sheets, &targets, &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        assert_eq!(on(&nested.project), [2, 1, 1]);
+        let all = nested.project.all_parts();
+        assert_eq!(all[2], project.all_parts()[2]);
+        let (b, c) = (&all[1], &all[2]);
+        assert!(
+            b.x_mm >= c.x_mm + c.width_mm + 0.9 || b.y_mm >= c.y_mm + c.height_mm + 0.9,
+            "{} {}",
+            b.x_mm,
+            b.y_mm
+        );
+        // Nothing left to place.
+        assert!(matches!(
+            nest_into(&project, &sheets, &[Target::Stay; 3], &ON_REMNANTS),
+            Err(ComposeError::NoMotif)
+        ));
     }
 
     #[test]
@@ -3854,7 +3947,7 @@ mod tests {
         );
         let project = engraved_plates(&grouped, vec![cut]);
         let sheet = remnant(&[[0.0, 0.0], [300.0, 0.0], [300.0, 100.0], [0.0, 100.0]]);
-        let nested = nest_into(&project, &[sheet], &ON_REMNANTS).unwrap();
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
         assert_eq!((nested.placed, nested.missing), (2, 0));
         check_engravings(&nested.project);
     }
@@ -3867,7 +3960,7 @@ mod tests {
             ..plates()
         };
         let sheet = remnant(&[[10.0, 10.0], [170.0, 10.0], [170.0, 60.0], [10.0, 60.0]]);
-        let nested = nest_into(&project, &[sheet], &ON_REMNANTS).unwrap();
+        let nested = nest_into(&project, &[sheet], &[], &ON_REMNANTS).unwrap();
         assert_eq!((nested.placed, nested.missing), (1, 0));
         // Only moved: drawing and size are untouched.
         assert_eq!(nested.project.svg, project.svg);
@@ -3882,7 +3975,7 @@ mod tests {
         // The outlines were inserted as a part before; they stay in place.
         let with_outlines =
             crate::remnant::add_part(&project, std::slice::from_ref(&sheet)).unwrap();
-        let nested = nest_into(&with_outlines, &[sheet], &ON_REMNANTS).unwrap();
+        let nested = nest_into(&with_outlines, &[sheet], &[], &ON_REMNANTS).unwrap();
         assert_eq!((nested.placed, nested.missing), (1, 1));
         let all = nested.project.all_parts();
         assert_eq!(all[1], with_outlines.all_parts()[1]);

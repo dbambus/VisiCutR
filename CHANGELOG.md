@@ -5,11 +5,16 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
 
 ## 1.0.7 – unveröffentlicht
 
-- **Frage zu nicht zugeordneten Objekten:** Enthält eine geöffnete oder
-  hinzugefügte Datei Objekte, die zu keiner Farbregel passen, fragt
-  VisiCutR je Farbe, ob sie geschnitten, graviert, markiert oder ignoriert
-  werden. „Später“ lässt sie grau; „Zuordnen …“ in der Seitenleiste fragt
-  noch einmal. Mit `--execute` entfällt die Frage.
+- **Neue Standardregel:** Schwarz und Bilder gravieren, Rot schneiden, Grün
+  markieren, Blau ignorieren. Die bisherige Regel (Blau gravieren) steht
+  weiter unter den Vorlagen; eigene Vorlagen und Projekte ändern sich nicht.
+  Neue Elemente zum Markieren sind jetzt grün statt blau.
+- **Andere Farben unter „Objektzuordnung“:** Für Objekte, die zu keiner Regel
+  passen, steht dort je Farbe eine Zeile mit Gravieren, Markieren, Schneiden
+  und Ignorieren. Unter der Maus sind sie auf der Arbeitsfläche umrandet.
+- **„Oder“ in Regeln:** Ein Schritt kann mehrere Bedingungen mit „oder“
+  verbinden. Projekte, die das nutzen (auch die neue Standardregel), öffnet
+  VisiCutR erst ab dieser Fassung.
 - **Schrittkarten:** Jede Karte nennt ihre Objekte nach Art und Farbe; liegt
   die Maus auf ihr, sind sie auf der Arbeitsfläche gelb umrandet. Die Karten
   stehen in der Reihenfolge des Lasers: Gravuren zuerst, Schneiden zuletzt.

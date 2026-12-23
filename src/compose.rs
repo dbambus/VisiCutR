@@ -2312,7 +2312,7 @@ fn individual(project: &Project) -> bool {
 fn style(operation: Operation) -> (&'static str, &'static str) {
     match operation {
         Operation::Cut => ("none", "#ff0000"),
-        Operation::Mark => ("none", "#0000ff"),
+        Operation::Mark => ("none", "#00ff00"),
         Operation::Engrave | Operation::Engrave3d => ("#000000", "none"),
     }
 }

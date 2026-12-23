@@ -26,14 +26,16 @@ Die Farbe in der Zeichnung bestimmt, was der Laser tut:
 
 | Farbe | Bearbeitung | Ergebnis |
 |---|---|---|
+| Schwarz | Gravieren | Flächen werden Zeile für Zeile abgetragen. |
 | Rot | Schneiden | Der Laser trennt das Material durch. |
-| Blau | Gravieren | Flächen werden Zeile für Zeile abgetragen. |
 | Grün | Markieren | Der Laser zeichnet eine feine Linie. |
+| Blau | Ignorieren | Hilfslinien, der Laser lässt sie aus. |
 
-Kommen andere Farben vor, etwa schwarze Linien, fragt VisiCutR nach dem
-Öffnen, was damit geschehen soll. Mit **Später** bleiben diese Objekte grau
-und werden nicht gelasert; **Zuordnen …** in der Seitenleiste stellt die
-Frage noch einmal.
+Bilder werden immer graviert.
+
+Kommen andere Farben vor, stehen sie links unter **Objektzuordnung**. Dort je
+Farbe wählen, was der Laser tun soll. Liegt die Maus auf einer Zeile, sind die
+Objekte in der Zeichnung gelb umrandet. Ohne Wahl werden sie nicht gelasert.
 
 ## 4. Lage und Größe prüfen
 
@@ -44,7 +46,7 @@ die Größe nicht, lieber die Zeichnung prüfen als schätzen.
 ## 5. Vorschau ansehen
 
 **Vorschau & Zeit berechnen** zeigt, was der Laser tut und wie lange es
-dauert. Rot wird geschnitten, Blau graviert, Grün markiert. Fehlt etwas, ist
+dauert. In der Vorschau ist Rot der Schnitt, Blau die Gravur und Grün die Markierung. Fehlt etwas, ist
 es noch nicht zugeordnet.
 
 ## 6. Senden und am Gerät starten

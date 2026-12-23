@@ -84,14 +84,15 @@
    beste Feld anklicken und **Als Profil sichern**.
 4. Unter **Objektzuordnung** zwischen **Regeln**, **Gesamt** und **Einzeln**
    wählen. Geöffnete und hinzugefügte Dateien beginnen mit **Regeln** und der
-   Standardvorlage (Rot schneiden, Blau gravieren, Grün markieren);
-   VisiCut-Projekte (PLF) behalten ihre eigene Zuordnung. Objekte, die zu
-   keiner Regel passen, etwa schwarze Linien, werden nicht gelasert. Die
-   Arbeitsfläche zeigt sie grau gestrichelt, ein Hinweis über den Schritten und
-   vor dem Senden nennt ihre Anzahl; **Rest schneiden** ergänzt einen Schritt,
-   der sie schneidet. Nach dem Öffnen fragt VisiCutR je Farbe, was mit ihnen
-   geschehen soll; **Zuordnen …** stellt die Frage noch einmal. Gleiche
-   Antworten ergeben einen gemeinsamen Schritt. Jede Schrittkarte nennt ihre
+   Standardvorlage: Schwarz und Bilder gravieren, Rot schneiden, Grün
+   markieren, Blau ignorieren. VisiCut-Projekte (PLF) behalten ihre eigene
+   Zuordnung. Objekte in anderen Farben werden erst einmal nicht gelasert; die
+   Arbeitsfläche zeigt sie grau gestrichelt, und ein Hinweis vor dem Senden
+   nennt ihre Anzahl. Unter **Objektzuordnung** steht dafür je Farbe eine Zeile
+   mit **Gravieren**, **Markieren**, **Schneiden** und **Ignorieren**. Die Wahl
+   gilt sofort und ergänzt den passenden Schritt; liegt die Maus auf der Zeile,
+   sind die Objekte auf der Arbeitsfläche gelb umrandet. **Rest schneiden**
+   schneidet bei mehreren Farben alle auf einmal. Jede Schrittkarte nennt ihre
    Objekte nach Art und Farbe; liegt die Maus auf der Karte, sind sie auf der
    Arbeitsfläche gelb umrandet. Die Karten stehen in der Reihenfolge des
    Lasers: Gravieren, 3D-Gravur, Markieren, Schneiden. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
@@ -99,7 +100,8 @@
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert
    werden („Bearbeitung anzeigen“ schaltet zurück auf das Original). **Regeln**: Schritte wählen Objekte nach Farbe, Linien- oder
-   Füllfarbe, Linienstärke, Gruppe/Ebene, Typ oder ID; ein Restschritt nimmt
+   Füllfarbe, Linienstärke, Gruppe/Ebene, Typ oder ID; weitere
+   Bedingungen lassen sich mit „oder“ ergänzen. Ein Restschritt nimmt
    alles Übrige, Ignorierregeln schließen Objekte aus. Vorlagen enthalten die
    FAU-Zuordnungen („rot schneiden, grün markieren, blau ignorieren, Rest
    gravieren“). Unter **Einstellungen → Job → Regeln und Vorlagen** stehen alle Vorlagen

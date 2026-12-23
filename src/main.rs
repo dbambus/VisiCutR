@@ -868,8 +868,6 @@ struct Pending {
     edge_declined: Vec<(usize, f32)>,
     /// Rückfrage beim Beenden mit ungesicherter Materialbibliothek.
     library_quit: bool,
-    /// Objekte ohne Regel nach dem Import: Bearbeitung je Farbe wählen.
-    assign: Option<assign_ui::AssignQuestion>,
 }
 
 impl Pending {
@@ -883,7 +881,6 @@ impl Pending {
             || self.engrave_trim.is_some()
             || self.engrave_edge.is_some()
             || self.library_quit
-            || self.assign.is_some()
     }
 }
 
@@ -1918,47 +1915,7 @@ impl VisiCutR {
         if !imported.warnings.is_empty() {
             self.messages.alert = Some(imported.warnings.join("\n"));
         }
-        if rules {
-            self.ask_assignment(&[0]);
-        }
         Ok(())
-    }
-
-    /// Fragt nach Objekten der Teile `parts`, die zu keiner Regel passen;
-    /// nicht bei `--execute`, das ohne weitere Fragen senden soll.
-    fn ask_assignment(&mut self, parts: &[usize]) {
-        let execute = self
-            .background
-            .launch_options
-            .as_ref()
-            .is_some_and(|o| o.execute);
-        if !execute {
-            self.pending.assign = assign_ui::AssignQuestion::new(&self.project, parts);
-        }
-    }
-
-    fn assign_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut question) = self.pending.assign.take() else {
-            return;
-        };
-        match question.show(ctx) {
-            assign_ui::Answer::Open => self.pending.assign = Some(question),
-            assign_ui::Answer::Later => {}
-            assign_ui::Answer::Apply => {
-                self.checkpoint();
-                let complete = question.apply(self.jobs.active(), &mut self.project);
-                self.file.dirty = true;
-                if complete {
-                    self.messages.status =
-                        tr("Objekte zugeordnet · Widerrufen macht es rückgängig").into();
-                } else {
-                    self.report(
-                        tr("Nicht alles zugeordnet: Ein Teil hat schon die höchste Zahl an Schritten.")
-                            .into(),
-                    );
-                }
-            }
-        }
     }
 
     fn open_path(&mut self, ctx: &egui::Context, path: &Path) -> Result<(), String> {
@@ -2184,14 +2141,10 @@ impl VisiCutR {
             .collect();
         let mut rest = graphics.as_slice();
         // Teile, die in diesem Aufruf mit den Regeln beginnen.
-        let mut ruled = Vec::new();
         if self.project.svg.is_empty() {
             if let Err(e) = self.open_path(ctx, &rest[0]) {
                 notes.insert(0, e);
                 return self.report(notes.join("\n"));
-            }
-            if !brings_assignment(&rest[0]) {
-                ruled.push(0);
             }
             rest = &rest[1..];
             if let Some(warnings) = self.messages.alert.take() {
@@ -2214,7 +2167,6 @@ impl VisiCutR {
                         let source = project.part_source_file.as_deref();
                         if !source.is_some_and(|file| brings_assignment(Path::new(file))) {
                             self.jobs.start_with_rules(&mut project);
-                            ruled.push(index);
                         }
                     }
                     project.select_part(active);
@@ -2240,7 +2192,6 @@ impl VisiCutR {
         if !projects.is_empty() {
             self.cancel_execute();
         }
-        self.ask_assignment(&ruled);
         if !notes.is_empty() {
             self.messages.alert = Some(notes.join("\n"));
         }
@@ -2364,7 +2315,6 @@ impl VisiCutR {
                 )
                 .map(|()| {
                     self.jobs.start_with_rules(&mut self.project);
-                    self.ask_assignment(&[0]);
                     self.messages.status =
                         tr("Beispiel geöffnet. Material und Bearbeitung auswählen.").into();
                 }),
@@ -5879,8 +5829,6 @@ impl VisiCutR {
             self.engrave_edge_dialog(ctx);
         } else if self.pending.engrave_trim.is_some() {
             self.engrave_trim_dialog(ctx);
-        } else if self.pending.assign.is_some() {
-            self.assign_dialog(ctx);
         } else if self.pending.send.is_some() {
             self.send_dialog(ctx);
         } else if self.background.page_choice.is_some() {
@@ -7271,9 +7219,6 @@ impl VisiCutR {
         self.shortcuts_window(ctx);
         self.help.window(ctx);
         self.material_test_window(ctx);
-        if std::mem::take(&mut self.jobs.ask_assignment) {
-            self.ask_assignment(&[self.project.active_part]);
-        }
         let device_action = self
             .devices
             .windows(ctx, &mut self.project, &mut self.messages.status);

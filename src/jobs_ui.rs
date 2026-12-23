@@ -9,7 +9,7 @@ use visicut_core::{
     project::{CutOrder, JobStep, Operation, ParameterSet, Project},
     raster::{Dithering, MAX_SHOULDER_MM, RASTER_DPIS, RasterSettings},
     selection,
-    unassigned::{self, Kind},
+    unassigned::{self, Group, Kind},
 };
 use visicut_core::{i18n::tr, tr};
 
@@ -177,6 +177,7 @@ pub fn apply_predefined(library: &Library, project: &mut Project, predefined: &P
         .iter()
         .map(|rule| JobStep {
             filters: rule.filters.clone(),
+            alternatives: rule.alternatives.clone(),
             rest: rule.rest,
             outline: rule.outline,
             ..default_step(library, project, rule.operation)
@@ -867,9 +868,10 @@ fn color_legend(ui: &mut egui::Ui) {
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
             for (name, hex, operation) in [
-                (tr("Rot"), "#ff0000", Operation::Cut),
-                (tr("Blau"), "#0000ff", Operation::Engrave),
-                (tr("Grün"), "#00ff00", Operation::Mark),
+                (tr("Schwarz"), "#000000", Some(Operation::Engrave)),
+                (tr("Rot"), "#ff0000", Some(Operation::Cut)),
+                (tr("Grün"), "#00ff00", Some(Operation::Mark)),
+                (tr("Blau"), "#0000ff", None),
             ] {
                 ui.horizontal(|ui| {
                     swatch(ui, parse_color(hex));
@@ -881,9 +883,12 @@ fn color_legend(ui: &mut egui::Ui) {
                         .color(egui::Color32::from_gray(90)),
                 );
                 ui.label(
-                    egui::RichText::new(operation_title(operation))
+                    egui::RichText::new(assignment_title(operation))
                         .strong()
-                        .color(crate::preview_ui::operation_color(operation)),
+                        .color(operation.map_or(
+                            egui::Color32::from_gray(90),
+                            crate::preview_ui::operation_color,
+                        )),
                 );
                 ui.end_row();
             }
@@ -899,6 +904,7 @@ fn rules_help(ui: &mut egui::Ui) {
          (Vorlage „Farben“):"),
     );
     color_legend(ui);
+    crate::form::caption(ui, tr("Bilder werden immer graviert."));
     crate::form::caption(
         ui,
         tr("\
@@ -948,6 +954,8 @@ struct Document {
     resolved: Option<(RuleKey, Selections)>,
     /// Objekte ohne Regel, passend zu `resolved`.
     unmatched: usize,
+    /// Dieselben nach Art und Farbe.
+    open: Vec<Group>,
     /// Art und Farbe je Objekt, für die Angabe in den Schrittkarten.
     looks: Vec<Option<(Kind, String)>>,
 }
@@ -1029,6 +1037,7 @@ impl Document {
                 mapping::resolve(project).map_err(String::from),
             ));
             self.unmatched = mapping::unmatched(project).len();
+            self.open = unassigned::groups(project).unwrap_or_default();
         }
         self.resolved.as_ref().expect("eben berechnet").1.clone()
     }
@@ -1816,11 +1825,33 @@ fn step_conditions(
         .changed()
     {
         step.filters = if step.rest { None } else { Some(Vec::new()) };
+        step.alternatives.clear();
         step.objects.clear();
         changed = true;
     }
     if let Some(list) = &mut step.filters {
         changed |= filters(ui, ("step", index), list, document);
+        for (j, list) in step.alternatives.iter_mut().enumerate() {
+            crate::form::caption(ui, tr("oder"));
+            changed |= filters(ui, ("step-or", index, j), list, document);
+        }
+        // Ohne Bedingung träfe die Alternative auf alles zu.
+        step.alternatives.retain(|list| !list.is_empty());
+        if ui
+            .button(tr("Oder-Bedingung hinzufügen"))
+            .on_hover_text(tr(
+                "Objekte, auf die diese Bedingung zutrifft, gehören ebenfalls zum Schritt",
+            ))
+            .clicked()
+        {
+            step.alternatives.push(vec![Filter {
+                attribute: Attribute::Color,
+                value: document.first_color("#000000"),
+                compare: false,
+                inverted: false,
+            }]);
+            changed = true;
+        }
     }
     changed
 }
@@ -1892,8 +1923,6 @@ pub struct JobUi {
     custom: bool,
     /// Auch die Einstellungen für Profis zeigen (Schalter „Profi“).
     pub expert: bool,
-    /// „Zuordnen …“ wurde geklickt: nach den übrigen Objekten fragen.
-    pub ask_assignment: bool,
     /// „Materialtest …“ wurde geklickt.
     pub ask_material_test: bool,
     /// "Eigenes Material …" was chosen; keeps the name field while it is empty.
@@ -1962,7 +1991,6 @@ impl JobUi {
             library,
             custom,
             expert: true,
-            ask_assignment: false,
             ask_material_test: false,
             own_material: false,
             editor: None,
@@ -2211,7 +2239,9 @@ impl JobUi {
             }
             // A click above may have changed the mode.
             match assignment_mode(project) {
-                AssignmentMode::Whole | AssignmentMode::Rules => {}
+                AssignmentMode::Whole => {}
+                AssignmentMode::Rules if empty => {}
+                AssignmentMode::Rules => self.open_objects(ui, project, dirty),
                 AssignmentMode::Objects => self.objects(ui, project, dirty),
             }
         });
@@ -2226,6 +2256,44 @@ impl JobUi {
             }
             AssignmentMode::Objects => self.steps(ui, project, dirty),
             AssignmentMode::Rules => self.steps(ui, project, dirty),
+        }
+    }
+
+    /// Objekte, die zu keiner Regel passen: je Farbe eine Wahl, die sofort
+    /// gilt. Unter der Maus sind sie auf der Arbeitsfläche hervorgehoben.
+    fn open_objects(&mut self, ui: &mut egui::Ui, project: &mut Project, dirty: &mut bool) {
+        // Hält die offenen Gruppen aktuell.
+        let _ = self.document.selections(project);
+        if self.document.unmatched == 0 {
+            return;
+        }
+        ui.add_space(4.0);
+        let hint = mapping::unmatched_hint(self.document.unmatched);
+        ui.colored_label(WARNING, format!("⚠ {hint}"));
+        let choice = crate::assign_ui::open_groups(ui, &self.document.open);
+        if let Some(group) = choice.hovered.and_then(|i| self.document.open.get(i)) {
+            self.step_hover = group.objects.clone();
+        }
+        if let Some((index, answer)) = choice.chosen
+            && let Some(group) = self.document.open.get(index)
+        {
+            *dirty |= match answer {
+                Some(operation) => unassigned::assign(project, group, operation, |p| {
+                    default_step(self.active(), p, operation)
+                }),
+                None => unassigned::ignore(project, group),
+            };
+        }
+        // Bei vielen Farben alles auf einmal.
+        if self.document.open.len() != 1
+            && ui
+                .button(tr("Rest schneiden"))
+                .on_hover_text(tr(
+                    "Fügt einen Schritt hinzu, der alle übrigen Objekte schneidet",
+                ))
+                .clicked()
+        {
+            *dirty |= cut_rest(self.active(), project);
         }
     }
 
@@ -2614,40 +2682,9 @@ impl JobUi {
     }
 
     fn steps(&mut self, ui: &mut egui::Ui, project: &mut Project, dirty: &mut bool) {
-        let mut selections = self.document.selections(project);
+        let selections = self.document.selections(project);
         if let Err(e) = &selections {
             ui.colored_label(WARNING, e);
-        }
-        if self.document.unmatched > 0 {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(14, 0))
-                .show(ui, |ui| {
-                    let hint = mapping::unmatched_hint(self.document.unmatched);
-                    ui.colored_label(WARNING, format!("⚠ {hint}")).on_hover_text(tr(
-                        "Bedingungen anpassen, in einem Schritt „Rest: alle übrigen Objekte“ wählen oder auf „Gesamt“ umschalten.",
-                    ));
-                    ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(tr("Zuordnen …"))
-                        .on_hover_text(tr(
-                            "Je Farbe wählen: schneiden, gravieren, markieren oder ignorieren",
-                        ))
-                        .clicked()
-                    {
-                        self.ask_assignment = true;
-                    }
-                    if ui
-                        .button(tr("Rest schneiden"))
-                        .on_hover_text(tr(
-                            "Fügt einen Schritt hinzu, der alle übrigen Objekte schneidet",
-                        ))
-                        .clicked()
-                    {
-                        *dirty |= cut_rest(self.active(), project);
-                        selections = self.document.selections(project);
-                    }
-                    });
-                });
         }
         let mut edits = StepEdits::default();
         let mut store = None;
@@ -2781,6 +2818,7 @@ impl JobUi {
             let old = project.steps[i].clone();
             project.steps[i] = JobStep {
                 filters: old.filters,
+                alternatives: old.alternatives,
                 rest: old.rest,
                 ..default_step(self.active(), project, operation)
             };
@@ -3465,7 +3503,7 @@ mod tests {
             &mapping::predefined()[0],
         );
         assert_eq!(assignment_mode(&p), AssignmentMode::Rules);
-        // The first template maps pure red, blue and green.
+        // The first template maps pure red, black and green.
         assert_eq!(p.steps.len(), mapping::predefined()[0].rules.len());
         assert!(mapping::predefined()[0].name.starts_with("Farben"));
         for step in &mut p.steps {
@@ -3502,8 +3540,8 @@ mod tests {
     fn unmatched_objects_are_counted_without_ignored_ones() {
         let mut p = project();
         p.svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10">
-            <path d="M0 0H5" stroke="#ff0000"/><path d="M0 1H5" stroke="#000000"/>
-            <path d="M0 2H5" stroke="#000000"/><path d="M0 3H5" stroke="#ff00ff"/></svg>"##
+            <path d="M0 0H5" stroke="#ff0000" fill="none"/><path d="M0 1H5" stroke="#ffff00" fill="none"/>
+            <path d="M0 2H5" stroke="#ffff00" fill="none"/><path d="M0 3H5" stroke="#ff00ff" fill="none"/></svg>"##
             .into();
         assert_eq!(mapping::unmatched(&p).len(), 0);
         let mut ui = JobUi::bundled();
@@ -3539,6 +3577,7 @@ mod tests {
         let own = Predefined {
             name: "Nur Rest schneiden".into(),
             rules: vec![mapping::Rule {
+                alternatives: Vec::new(),
                 operation: Operation::Cut,
                 filters: None,
                 rest: true,

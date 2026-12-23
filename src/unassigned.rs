@@ -6,7 +6,7 @@
 use crate::{
     i18n::tr,
     mapping::{self, Attribute, Filter, MappingError, ObjectAttributes},
-    project::{JobStep, MAX_STEPS, Project},
+    project::{JobStep, MAX_STEPS, Operation, Project},
 };
 
 /// What the objects of a group look like.
@@ -53,7 +53,7 @@ impl Group {
 }
 
 /// Kind and colour of an object; `None` if nothing of it is visible.
-fn look(object: &ObjectAttributes) -> Option<(Kind, String)> {
+pub fn look(object: &ObjectAttributes) -> Option<(Kind, String)> {
     let visible = |list: &[String]| list.iter().find(|c| *c != "none").cloned();
     if object.r#type.iter().any(|t| t == "Image") {
         Some((Kind::Image, String::new()))
@@ -106,38 +106,109 @@ pub fn groups(project: &Project, parts: &[usize]) -> Result<Vec<Group>, MappingE
     Ok(result)
 }
 
-/// Processes the group with the step `make` returns for its part. A rule on
-/// kind and colour is used where it selects exactly these objects, otherwise
-/// the step lists them (a rule would process objects twice that another
-/// step already takes). `false` if a part has no room for another step.
-pub fn assign(project: &mut Project, group: &Group, make: impl Fn(&Project) -> JobStep) -> bool {
+/// Carries out the answers: one step per part and operation, however many
+/// groups got that answer, with the settings `make` returns. `false` if a
+/// part has no room for another step.
+pub fn apply(
+    project: &mut Project,
+    answers: &[(Group, Option<Operation>)],
+    make: impl Fn(&Project, Operation) -> JobStep,
+) -> bool {
+    for (group, _) in answers.iter().filter(|(_, answer)| answer.is_none()) {
+        ignore(project, group);
+    }
     let active = project.active_part;
     let mut complete = true;
-    for (part, objects) in &group.objects {
-        project.select_part(*part);
-        if project.steps.len() >= MAX_STEPS {
-            complete = false;
-            continue;
+    for part in 0..project.part_count() {
+        project.select_part(part);
+        let mut wanted: Vec<(Operation, Vec<&Group>)> = Operation::ALL
+            .into_iter()
+            .map(|operation| {
+                let groups = answers
+                    .iter()
+                    .filter(|(group, answer)| {
+                        *answer == Some(operation) && group.objects.iter().any(|(p, _)| *p == part)
+                    })
+                    .map(|(group, _)| group)
+                    .collect();
+                (operation, groups)
+            })
+            .filter(|(_, groups): &(_, Vec<_>)| !groups.is_empty())
+            .collect();
+        // Several groups need „the rest“, which only fits what is left over.
+        wanted.sort_by_key(|(_, groups)| groups.len());
+        for (operation, groups) in wanted {
+            complete &= assign(project, part, operation, &groups, &make);
         }
-        let mut step = JobStep {
-            filters: Some(group.filters()),
-            rest: false,
-            objects: Vec::new(),
-            ..make(project)
-        };
-        if selected(project, &step).as_ref() != Some(objects) {
-            step.filters = None;
-            step.objects = objects.clone();
-        }
-        project.steps.push(step);
     }
     project.select_part(active);
     complete
 }
 
+/// One step of the active part `part` for all `groups`. It selects by rule
+/// where a rule gives exactly these objects, otherwise it lists them (a rule
+/// would process objects twice that another step already takes). A rule step
+/// of the operation that selects nothing is used instead of adding another.
+fn assign(
+    project: &mut Project,
+    part: usize,
+    operation: Operation,
+    groups: &[&Group],
+    make: impl Fn(&Project, Operation) -> JobStep,
+) -> bool {
+    let mut objects: Vec<usize> = groups
+        .iter()
+        .flat_map(|g| &g.objects)
+        .filter(|(p, _)| *p == part)
+        .flat_map(|(_, list)| list.iter().copied())
+        .collect();
+    objects.sort_unstable();
+    let idle = mapping::resolve(project).ok().and_then(|selections| {
+        project
+            .steps
+            .iter()
+            .zip(selections)
+            .position(|(step, selected)| {
+                step.operation == operation && step.filters.is_some() && selected.is_empty()
+            })
+    });
+    if idle.is_none() && project.steps.len() >= MAX_STEPS {
+        return false;
+    }
+    let mut step = JobStep {
+        filters: None,
+        rest: false,
+        objects: Vec::new(),
+        ..match idle {
+            Some(index) => project.steps[index].clone(),
+            None => make(project, operation),
+        }
+    };
+    let rule = match groups {
+        [group] => Some(group.filters()),
+        _ => None,
+    };
+    if rule.is_some() {
+        step.filters = rule;
+        if selected(project, &step).as_ref() != Some(&objects) {
+            step.filters = None;
+            step.objects = objects;
+        }
+    } else if mapping::unmatched(project) == objects {
+        step.rest = true;
+    } else {
+        step.objects = objects;
+    }
+    match idle {
+        Some(index) => project.steps[index] = step,
+        None => project.steps.push(step),
+    }
+    true
+}
+
 /// Leaves the group out on purpose, so it is no longer reported. Where a
 /// rule would also hide other unassigned objects, they stay reported.
-pub fn ignore(project: &mut Project, group: &Group) {
+fn ignore(project: &mut Project, group: &Group) {
     let active = project.active_part;
     for (part, objects) in &group.objects {
         project.select_part(*part);
@@ -189,7 +260,6 @@ pub fn color_name(color: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Operation;
 
     const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
         <path d="M0 0H10" stroke="#ff0000" fill="none"/>
@@ -226,8 +296,11 @@ mod tests {
     fn answers_become_rules_and_leave_nothing_open() {
         let mut p = project(SVG);
         let found = groups(&p, &[0]).unwrap();
-        assert!(assign(&mut p, &found[0], |_| JobStep::new(Operation::Cut)));
-        ignore(&mut p, &found[1]);
+        let answers = [
+            (found[0].clone(), Some(Operation::Cut)),
+            (found[1].clone(), None),
+        ];
+        assert!(apply(&mut p, &answers, |_, o| JobStep::new(o)));
         let step = p.steps.last().unwrap();
         assert!(step.filters.is_some());
         assert_eq!(mapping::resolve(&p).unwrap().last().unwrap(), &[1, 2]);
@@ -244,9 +317,18 @@ mod tests {
         let mut p = project(svg);
         let found = groups(&p, &[0]).unwrap();
         assert_eq!(found.len(), 1);
-        assign(&mut p, &found[0], |_| JobStep::new(Operation::Engrave));
-        assert_eq!(p.steps.last().unwrap().filters, None);
-        assert_eq!(mapping::resolve(&p).unwrap().last().unwrap(), &[1]);
+        apply(
+            &mut p,
+            &[(found[0].clone(), Some(Operation::Engrave))],
+            |_, o| JobStep::new(o),
+        );
+        // The engraving step without objects is used, not a second one.
+        assert_eq!(p.steps.len(), 3);
+        assert_eq!(
+            (p.steps[0].operation, &p.steps[0].filters),
+            (Operation::Engrave, &None)
+        );
+        assert_eq!(mapping::resolve(&p).unwrap()[0], [1]);
         assert!(mapping::unmatched(&p).is_empty());
     }
 
@@ -258,11 +340,50 @@ mod tests {
         p.select_part(0);
         let found = groups(&p, &[0, 1]).unwrap();
         assert_eq!(found[0].count(), 4);
-        assign(&mut p, &found[0], |_| JobStep::new(Operation::Cut));
+        apply(
+            &mut p,
+            &[(found[0].clone(), Some(Operation::Cut))],
+            |_, o| JobStep::new(o),
+        );
         assert_eq!(p.active_part, 0);
         for index in [0, 1] {
             p.select_part(index);
             assert_eq!(mapping::resolve(&p).unwrap().last().unwrap(), &[1, 2]);
         }
+    }
+    /// Black shapes and pictures, both engraved: one step, not two.
+    #[test]
+    fn groups_with_the_same_answer_share_one_step() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+            <path d="M0 0H10" stroke="#ff0000" fill="none"/>
+            <rect x="20" width="9" height="9" fill="#000000"/>
+            <rect x="40" width="9" height="9" fill="#00ffff"/>
+            <path d="M0 50H10" stroke="#ff00ff" fill="none"/></svg>"##;
+        let answer = |line| {
+            let mut p = project(svg);
+            let answers: Vec<_> = groups(&p, &[0])
+                .unwrap()
+                .into_iter()
+                .map(|g| {
+                    let area = g.kind == Kind::Area;
+                    (g, if area { Some(Operation::Engrave) } else { line })
+                })
+                .collect();
+            assert_eq!(answers.len(), 3);
+            assert!(apply(&mut p, &answers, |_, o| JobStep::new(o)));
+            assert!(mapping::unmatched(&p).is_empty());
+            p
+        };
+        for line in [None, Some(Operation::Mark), Some(Operation::Cut)] {
+            let p = answer(line);
+            assert_eq!(mapping::resolve(&p).unwrap()[0], [1, 2]);
+            let engravings = p.steps.iter().filter(|s| s.operation == Operation::Engrave);
+            assert_eq!(engravings.count(), 1);
+            assert!(p.steps[0].rest);
+            p.validate().unwrap();
+        }
+        // A second colour to cut stays apart from the red rule.
+        assert_eq!(answer(Some(Operation::Cut)).steps.len(), 4);
+        assert_eq!(answer(Some(Operation::Mark)).steps.len(), 3);
     }
 }

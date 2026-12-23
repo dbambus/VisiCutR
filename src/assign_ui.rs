@@ -34,9 +34,9 @@ fn suggestion(group: &Group) -> Option<Operation> {
     }
 }
 
-fn title(group: &Group) -> String {
-    let count = group.count();
-    let objects = match (group.kind, count) {
+/// Anzahl, Art und Farbe, z. B. „3 Linien · Schwarz“.
+pub fn title(kind: Kind, color: &str, count: usize) -> String {
+    let objects = match (kind, count) {
         (Kind::Line, 1) => tr("1 Linie").to_owned(),
         (Kind::Line, _) => tr!("{count} Linien", count = count),
         (Kind::Area, 1) => tr("1 Fläche").to_owned(),
@@ -44,10 +44,10 @@ fn title(group: &Group) -> String {
         (Kind::Image, 1) => tr("1 Bild").to_owned(),
         (Kind::Image, _) => tr!("{count} Bilder", count = count),
     };
-    if group.kind == Kind::Image {
+    if kind == Kind::Image {
         objects
     } else {
-        format!("{objects} · {}", unassigned::color_name(&group.color))
+        format!("{objects} · {}", unassigned::color_name(color))
     }
 }
 
@@ -82,7 +82,7 @@ impl AssignQuestion {
                     for (group, operation) in &mut self.rows {
                         ui.horizontal(|ui| {
                             jobs_ui::swatch(ui, jobs_ui::parse_color(&group.color));
-                            ui.strong(title(group));
+                            ui.strong(title(group.kind, &group.color, group.count()));
                         });
                         let options = [
                             Some(Operation::Cut),
@@ -123,18 +123,9 @@ impl AssignQuestion {
     /// Setzt die Antworten um; `false`, wenn ein Teil keinen weiteren
     /// Schritt aufnehmen kann.
     pub fn apply(&self, library: &Library, project: &mut Project) -> bool {
-        let mut complete = true;
-        for (group, operation) in &self.rows {
-            match operation {
-                Some(operation) => {
-                    complete &= unassigned::assign(project, group, |p| {
-                        jobs_ui::default_step(library, p, *operation)
-                    });
-                }
-                None => unassigned::ignore(project, group),
-            }
-        }
-        complete
+        unassigned::apply(project, &self.rows, |p, operation| {
+            jobs_ui::default_step(library, p, operation)
+        })
     }
 }
 
@@ -159,13 +150,19 @@ mod tests {
         let rules = project.steps.len();
         let question = AssignQuestion::new(&project, &[0]).unwrap();
         assert!(question.apply(jobs.active(), &mut project));
-        let added: Vec<_> = project.steps[rules..].iter().map(|s| s.operation).collect();
-        assert_eq!(added.len(), 2);
-        assert!(added.contains(&Operation::Cut) && added.contains(&Operation::Engrave));
-        let cut = project.steps[rules..]
-            .iter()
-            .find(|s| s.operation == Operation::Cut)
-            .unwrap();
+        // Die leeren Schritte der Vorlage übernehmen die Objekte.
+        assert_eq!(project.steps.len(), rules);
+        let selected = visicut_core::mapping::resolve(&project).unwrap();
+        let of = |operation| {
+            project
+                .steps
+                .iter()
+                .position(|s| s.operation == operation)
+                .unwrap()
+        };
+        assert_eq!(selected[of(Operation::Engrave)], [2]);
+        assert_eq!(selected[of(Operation::Cut)], [1]);
+        let cut = &project.steps[of(Operation::Cut)];
         assert_eq!((cut.power_percent, cut.speed_percent), (100.0, 12.0));
         // Der weiße Hintergrund ist bewusst ausgenommen.
         assert!(AssignQuestion::new(&project, &[0]).is_none());

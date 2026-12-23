@@ -90,8 +90,11 @@
    Arbeitsfläche zeigt sie grau gestrichelt, ein Hinweis über den Schritten und
    vor dem Senden nennt ihre Anzahl; **Rest schneiden** ergänzt einen Schritt,
    der sie schneidet. Nach dem Öffnen fragt VisiCutR je Farbe, was mit ihnen
-   geschehen soll; **Zuordnen …** stellt die Frage noch einmal. Die Antworten
-   werden Regeln des Teils. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
+   geschehen soll; **Zuordnen …** stellt die Frage noch einmal. Gleiche
+   Antworten ergeben einen gemeinsamen Schritt. Jede Schrittkarte nennt ihre
+   Objekte nach Art und Farbe; liegt die Maus auf der Karte, sind sie auf der
+   Arbeitsfläche gelb umrandet. Die Karten stehen in der Reihenfolge des
+   Lasers: Gravieren, 3D-Gravur, Markieren, Schneiden. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
    (blau), **3D-Gravur** (orange), **Markieren** (grün) oder **Ignorieren**
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert

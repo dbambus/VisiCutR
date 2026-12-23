@@ -10,6 +10,9 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
   VisiCutR je Farbe, ob sie geschnitten, graviert, markiert oder ignoriert
   werden. „Später“ lässt sie grau; „Zuordnen …“ in der Seitenleiste fragt
   noch einmal. Mit `--execute` entfällt die Frage.
+- **Schrittkarten:** Jede Karte nennt ihre Objekte nach Art und Farbe; liegt
+  die Maus auf ihr, sind sie auf der Arbeitsfläche gelb umrandet. Die Karten
+  stehen in der Reihenfolge des Lasers: Gravuren zuerst, Schneiden zuletzt.
 - **Materialtest:** „Materialtest …“ in der Seitenleiste öffnet ein
   beschriftetes Raster aus Feldern mit verschiedener Leistung und
   verschiedenem Tempo. Das beste Feld wird per Klick zum Profil für Material

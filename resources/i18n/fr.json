@@ -1197,5 +1197,6 @@
   "Zuordnen …": "Attribuer …",
   "in": "en",
   "{order}. Zum Ändern oben „Profi“ einschalten.": "{order}. Pour le modifier, activer « Expert » en haut.",
-  "⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen.": "⚠ Tous les matériaux ne sont pas autorisés dans le laser. Le PVC, le vinyle et de nombreux similicuirs dégagent des gaz toxiques et corrosifs. En cas de doute, demander d'abord au FabLab."
+  "⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen.": "⚠ Tous les matériaux ne sont pas autorisés dans le laser. Le PVC, le vinyle et de nombreux similicuirs dégagent des gaz toxiques et corrosifs. En cas de doute, demander d'abord au FabLab.",
+  "und {count} weitere Farben": "et {count} autres couleurs"
 }

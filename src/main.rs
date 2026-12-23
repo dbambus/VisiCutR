@@ -5301,8 +5301,10 @@ impl VisiCutR {
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
             .filter(|p| bed.contains(*p) && ui.rect_contains_pointer(bed));
-        let wanted =
-            objects_mode && (pointer.is_some() || !self.jobs.selected_objects().is_empty());
+        // Karte unter der Maus: ihre Objekte, in jeder Zuordnungsart.
+        let step = std::mem::take(&mut self.jobs.step_hover);
+        let wanted = !step.is_empty()
+            || objects_mode && (pointer.is_some() || !self.jobs.selected_objects().is_empty());
         let ready = wanted && self.object_outlines_ready(ui, key);
         let origin = [self.project.x_mm as f64, self.project.y_mm as f64];
         let to_screen = |contour: &visicut_core::geometry::Contour| -> Vec<Pos2> {
@@ -5315,7 +5317,7 @@ impl VisiCutR {
                 .collect()
         };
         self.jobs.canvas_hover = match pointer {
-            Some(pos) if ready && self.canvas.handle_drag.is_none() => {
+            Some(pos) if objects_mode && ready && self.canvas.handle_drag.is_none() => {
                 let [x, y] = view.to_mm(pos);
                 let mm = [
                     f64::from(x - self.project.x_mm),
@@ -5330,7 +5332,7 @@ impl VisiCutR {
         // Gewählte Objekte: gelb mit dunkler Mitte, wie das Objekt unter der
         // Maus, aber schmaler.
         if ready && let Some((_, outlines)) = &self.canvas.all_outlines {
-            for &index in self.jobs.selected_objects() {
+            for &index in self.jobs.selected_objects().iter().chain(&step) {
                 for contour in outlines.get(index).into_iter().flatten() {
                     let points = to_screen(contour);
                     painter.add(egui::Shape::line(

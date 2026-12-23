@@ -9,6 +9,7 @@ use visicut_core::{
     project::{CutOrder, JobStep, Operation, ParameterSet, Project},
     raster::{Dithering, MAX_SHOULDER_MM, RASTER_DPIS, RasterSettings},
     selection,
+    unassigned::{self, Kind},
 };
 use visicut_core::{i18n::tr, tr};
 
@@ -947,6 +948,8 @@ struct Document {
     resolved: Option<(RuleKey, Selections)>,
     /// Objekte ohne Regel, passend zu `resolved`.
     unmatched: usize,
+    /// Art und Farbe je Objekt, für die Angabe in den Schrittkarten.
+    looks: Vec<Option<(Kind, String)>>,
 }
 
 impl Document {
@@ -959,6 +962,7 @@ impl Document {
         self.resolved = None;
         self.error = None;
         let attributes = mapping::attributes(svg).unwrap_or_default();
+        self.looks = attributes.iter().map(unassigned::look).collect();
         self.objects = match selection::objects(svg) {
             Ok(list) => list
                 .into_iter()
@@ -986,6 +990,19 @@ impl Document {
             .iter()
             .find(|(a, _)| *a == attribute)
             .map_or(&[], |(_, v)| v.as_slice())
+    }
+
+    /// Die Objekte nach Art und Farbe, die größte Gruppe zuerst.
+    fn summary(&self, objects: &[usize]) -> Vec<(Kind, &str, usize)> {
+        let mut groups: Vec<(Kind, &str, usize)> = Vec::new();
+        for (kind, color) in objects.iter().filter_map(|o| self.looks.get(*o)?.as_ref()) {
+            match groups.iter_mut().find(|g| g.0 == *kind && g.1 == color) {
+                Some(group) => group.2 += 1,
+                None => groups.push((*kind, color, 1)),
+            }
+        }
+        groups.sort_by_key(|g| std::cmp::Reverse(g.2));
+        groups
     }
 
     fn first_color(&self, fallback: &str) -> String {
@@ -1697,6 +1714,52 @@ fn object_count(count: usize) -> String {
     }
 }
 
+/// Welche Objekte eine Karte betrifft: je Art und Farbe eine Angabe.
+fn step_objects(ui: &mut egui::Ui, groups: &[(Kind, &str, usize)]) {
+    const SHOWN: usize = 4;
+    ui.horizontal_wrapped(|ui| {
+        for (kind, color, count) in groups.iter().take(SHOWN) {
+            // Farbfeld und Text gehören zusammen und brechen gemeinsam um.
+            let title = crate::assign_ui::title(*kind, color, *count);
+            ui.allocate_ui_with_layout(
+                egui::vec2(0.0, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if *kind != Kind::Image {
+                        swatch(ui, parse_color(color));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(title)
+                                .size(crate::form::CAPTION_SIZE)
+                                .color(egui::Color32::from_gray(75)),
+                        )
+                        .extend(),
+                    );
+                },
+            );
+        }
+        if groups.len() > SHOWN {
+            crate::form::caption(
+                ui,
+                tr!("und {count} weitere Farben", count = groups.len() - SHOWN),
+            );
+        }
+    });
+}
+
+/// Die Schritte in der Reihenfolge, in der der Laser sie ausführt: Gravuren
+/// zuerst, Schneiden zuletzt.
+fn laser_order(steps: &[JobStep]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..steps.len()).collect();
+    order.sort_by_key(|i| {
+        Operation::ALL
+            .iter()
+            .position(|o| *o == steps[*i].operation)
+    });
+    order
+}
+
 /// Symbol des Verfahrens im Kopf seiner Karte.
 fn operation_icon(operation: Operation) -> Icon {
     match operation {
@@ -1845,6 +1908,9 @@ pub struct JobUi {
     /// Objekt unter der Maus auf der Arbeitsfläche (setzt die Arbeitsfläche);
     /// seine Zeile gilt als ausgewählt und wird ins Bild geholt.
     pub canvas_hover: Option<usize>,
+    /// Objekte des Schritts, dessen Karte unter der Maus liegt (in diesem
+    /// Bild); die Arbeitsfläche hebt sie hervor.
+    pub step_hover: Vec<usize>,
     /// Zeile unter der Maus im vorigen Bild.
     list_hover: Option<usize>,
     scrolled_to: Option<usize>,
@@ -1904,6 +1970,7 @@ impl JobUi {
             delete_object: None,
             hovered_object: None,
             canvas_hover: None,
+            step_hover: Vec::new(),
             list_hover: None,
             scrolled_to: None,
             selected_objects: Vec::new(),
@@ -2586,7 +2653,8 @@ impl JobUi {
         let mut store = None;
         let mut clear_status = false;
         let expert = self.expert;
-        for i in 0..project.steps.len() {
+        let mut number = 0;
+        for i in laser_order(&project.steps) {
             let objects = match &selections {
                 Ok(s) => s.get(i).map_or(0, Vec::len),
                 Err(_) if !is_rule(&project.steps[i]) => project.steps[i].objects.len(),
@@ -2605,10 +2673,15 @@ impl JobUi {
             let open = self.open_step == Some(i);
             // Ohne Objekte läuft der Schritt nicht: nur ein blasser Kopf.
             let idle = objects == 0 && selections.is_ok();
-            let title = format!("{}. {}", i + 1, operation_title(step.operation));
+            number += 1;
+            let title = format!("{number}. {}", operation_title(step.operation));
+            let selected: &[usize] = match &selections {
+                Ok(s) => s.get(i).map_or(&[], Vec::as_slice),
+                Err(_) => &[],
+            };
             let status = self.profile_status.as_ref();
             let mut toggled = false;
-            egui::Frame::new()
+            let card = egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: 10,
                     right: 10,
@@ -2624,7 +2697,9 @@ impl JobUi {
                         open,
                         idle,
                         |ui| {
-                            // Immer sichtbar: Werte, Hinweise dazu und das Sichern.
+                            // Immer sichtbar: Objekte, Werte, Hinweise dazu
+                            // und das Sichern.
+                            step_objects(ui, &self.document.summary(selected));
                             let mut changed = parameters(
                                 ui,
                                 &mut step.power_percent,
@@ -2673,6 +2748,9 @@ impl JobUi {
                         },
                     );
                 });
+            if card.response.contains_pointer() {
+                self.step_hover = selected.to_vec();
+            }
             if toggled {
                 self.open_step = (!open).then_some(i);
             }

@@ -1197,5 +1197,6 @@
   "Zuordnen …": "Toewijzen …",
   "in": "in",
   "{order}. Zum Ändern oben „Profi“ einschalten.": "{order}. Zet bovenaan “Expert” aan om dit te wijzigen.",
-  "⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen.": "⚠ Niet elk materiaal mag in de laser. Pvc, vinyl en veel soorten kunstleer geven giftige, bijtende gassen af. Vraag het bij twijfel eerst aan het FabLab."
+  "⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen.": "⚠ Niet elk materiaal mag in de laser. Pvc, vinyl en veel soorten kunstleer geven giftige, bijtende gassen af. Vraag het bij twijfel eerst aan het FabLab.",
+  "und {count} weitere Farben": "en nog {count} kleuren"
 }

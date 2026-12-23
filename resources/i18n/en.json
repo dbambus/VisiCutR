@@ -1197,5 +1197,6 @@
   "Zuordnen …": "Assign …",
   "in": "in",
   "{order}. Zum Ändern oben „Profi“ einschalten.": "{order}. To change it, turn on “Expert” at the top.",
-  "⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen.": "⚠ Not every material may go into the laser. PVC, vinyl and many artificial leathers release toxic, corrosive gases. If in doubt, ask the FabLab first."
+  "⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen.": "⚠ Not every material may go into the laser. PVC, vinyl and many artificial leathers release toxic, corrosive gases. If in doubt, ask the FabLab first.",
+  "und {count} weitere Farben": "and {count} more colours"
 }

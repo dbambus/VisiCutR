@@ -75,6 +75,11 @@ pub struct RemnantUi {
     /// Dateien zusammenlassen; ohne Wahl wie beim Verschachteln: mehrere
     /// Dateien ja, eine einzelne nein.
     whole_files: Option<bool>,
+    /// Rechteck des gewählten Reststücks; ohne Wahl entscheidet das
+    /// Programm. Eine neue Erkennung nummeriert anders, das Rechteck bleibt.
+    target: Option<[f64; 4]>,
+    /// Stellen der Beschriftungen zum Ergebnis.
+    labels: Vec<[f64; 2]>,
     problem: Option<String>,
 }
 
@@ -94,8 +99,10 @@ impl Default for RemnantUi {
             result: None,
             keep: false,
             gap_mm: 1.0,
-            rotation: NestRotation::Quarter,
+            rotation: NestRotation::Free,
             whole_files: None,
+            target: None,
+            labels: Vec::new(),
             problem: None,
         }
     }
@@ -149,7 +156,41 @@ impl RemnantUi {
         }
     }
 
-    /// Zeichnet die Umrisse auf das Bett (`scale` Pixel je mm).
+    /// Nummer (ab 0) des gewählten Reststücks, falls es noch da ist.
+    fn selected(&self) -> Option<usize> {
+        /// So weit darf es sich zwischen zwei Bildern verschieben (mm).
+        const MOVED: f64 = 15.0;
+        let target = self.target?;
+        let away = |r: &Remnant| {
+            let b = r.bounds();
+            (0..4).map(|i| (b[i] - target[i]).abs()).fold(0.0, f64::max)
+        };
+        self.shown()
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, away(r)))
+            .filter(|(_, d)| *d <= MOVED)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Klick auf das Bett (mm) bei offenem Dialog: wählt das Reststück dort,
+    /// noch einmal hebt die Wahl auf.
+    pub fn click(&mut self, point: [f32; 2]) {
+        if !self.open {
+            return;
+        }
+        let point = point.map(f64::from);
+        let Some(index) = self.shown().iter().position(|r| r.contains(point)) else {
+            return;
+        };
+        self.target = if self.selected() == Some(index) {
+            None
+        } else {
+            Some(self.shown()[index].bounds())
+        };
+    }
+
     /// Verwirft die Umrisse, wenn das Kamerabild verworfen wurde (andere
     /// Kamera-URL, Anmeldung oder Kalibrierung); sie passten nicht mehr. Ein
     /// neues Foto derselben Kamera ersetzt sie bei offenem Dialog von selbst.
@@ -160,8 +201,15 @@ impl RemnantUi {
         }
     }
 
+    /// Zeichnet die Umrisse mit Nummer auf das Bett (`scale` Pixel je mm);
+    /// das gewählte Reststück ist hervorgehoben.
     pub fn paint(&self, painter: &egui::Painter, bed: Rect, scale: f32) {
-        for remnant in self.shown() {
+        let selected = self.selected();
+        for (index, remnant) in self.shown().iter().enumerate() {
+            let (color, width) = match selected {
+                Some(chosen) if chosen == index => (crate::form::ACCENT, 3.5),
+                _ => (OUTLINE, 1.8),
+            };
             for contour in remnant.contours() {
                 let points: Vec<Pos2> = contour
                     .iter()
@@ -169,19 +217,28 @@ impl RemnantUi {
                     .collect();
                 painter.add(egui::Shape::closed_line(
                     points.clone(),
-                    Stroke::new(3.5, Color32::from_black_alpha(150)),
+                    Stroke::new(width + 1.7, Color32::from_black_alpha(150)),
                 ));
-                painter.add(egui::Shape::closed_line(points, Stroke::new(1.8, OUTLINE)));
+                painter.add(egui::Shape::closed_line(points, Stroke::new(width, color)));
             }
-            let [x, y, w, h] = remnant.bounds();
-            let center = bed.min + Vec2::new((x + w / 2.0) as f32, (y + h / 2.0) as f32) * scale;
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                format!("{:.0} cm²", remnant.area_mm2 / 100.0),
-                egui::FontId::proportional(12.0),
-                OUTLINE,
+            let Some([x, y]) = self.labels.get(index) else {
+                continue;
+            };
+            let center = bed.min + Vec2::new(*x as f32, *y as f32) * scale;
+            let galley = painter.layout_no_wrap(
+                format!("{} · {:.0} cm²", index + 1, remnant.area_mm2 / 100.0),
+                crate::form::bold(12.0),
+                Color32::WHITE,
             );
+            // Dunkles Schild: lesbar auf Holz wie auf dem Bett.
+            let plate = Rect::from_center_size(center, galley.size() + Vec2::new(10.0, 4.0));
+            let fill = if selected == Some(index) {
+                color
+            } else {
+                Color32::from_black_alpha(170)
+            };
+            painter.rect_filled(plate, 4.0, fill);
+            painter.galley(center - galley.size() / 2.0, galley, Color32::WHITE);
         }
     }
 
@@ -203,6 +260,14 @@ impl RemnantUi {
             {
                 self.threshold = detection.threshold;
             }
+            self.labels = match &result {
+                Ok(detection) => detection
+                    .remnants
+                    .iter()
+                    .map(Remnant::label_point)
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
             self.result = Some((input, result));
         }
     }
@@ -472,6 +537,42 @@ impl RemnantUi {
         );
     }
 
+    /// Auswahl des Reststücks, auf das platziert wird.
+    fn target_choice(&mut self, ui: &mut egui::Ui, width: f32) {
+        let selected = self.selected();
+        let automatic = tr("Automatisch");
+        let entries: Vec<(String, [f64; 4])> = self
+            .shown()
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let title = tr!(
+                    "Nr. {number} · {area} cm²",
+                    number = i + 1,
+                    area = format!("{:.0}", r.area_mm2 / 100.0)
+                );
+                (title, r.bounds())
+            })
+            .collect();
+        crate::form::row(ui, tr("Reststück"), |ui| {
+            crate::form::Dropdown::from_id_salt("remnant_target")
+                .width(width)
+                .selected_text(selected.map_or(automatic, |i| entries[i].0.as_str()))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(selected.is_none(), automatic).clicked() {
+                        self.target = None;
+                    }
+                    for (i, (title, bounds)) in entries.iter().enumerate() {
+                        if ui.selectable_label(selected == Some(i), title).clicked() {
+                            self.target = Some(*bounds);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tr("Automatisch: das kleinste Reststück, auf das alles passt, sonst mehrere. Ein Klick auf ein Reststück auf dem Bett wählt es ebenfalls."));
+        });
+    }
+
     /// Abstand und Drehung der Teile, Knopf zum Platzieren.
     fn placement(
         &mut self,
@@ -482,13 +583,14 @@ impl RemnantUi {
     ) {
         const FIELD: f32 = 170.0;
         ui.strong(tr("Motive auf den Reststücken platzieren"));
+        self.target_choice(ui, FIELD);
         crate::form::row(ui, tr("Abstand"), |ui| {
             crate::form::unit_value(ui, &mut self.gap_mm, 0.0..=50.0, "mm", FIELD);
         });
         let label = |r: NestRotation| match r {
             NestRotation::None => tr("Keine Drehung"),
             NestRotation::Quarter => tr("Nur um 90°"),
-            NestRotation::Free => tr("Beliebig (ganze Grad)"),
+            NestRotation::Free => tr("An Kanten ausrichten"),
         };
         crate::form::row(ui, tr("Drehen"), |ui| {
             crate::form::Dropdown::from_id_salt("remnant_rotation")
@@ -496,16 +598,16 @@ impl RemnantUi {
                 .selected_text(label(self.rotation))
                 .show_ui(ui, |ui| {
                     for r in [
-                        NestRotation::None,
-                        NestRotation::Quarter,
                         NestRotation::Free,
+                        NestRotation::Quarter,
+                        NestRotation::None,
                     ] {
                         ui.selectable_value(&mut self.rotation, r, label(r));
                     }
                 })
                 .response
                 .on_hover_text(tr(
-                    "Beliebig: Teile werden auch an schrägen Kanten des Reststücks ausgerichtet.",
+                    "An Kanten ausrichten: Teile liegen parallel zu den Kanten des Reststücks, auch wenn es schräg liegt.",
                 ));
         });
         let mut whole = self.whole_files.unwrap_or(project.part_count() > 1);
@@ -522,7 +624,7 @@ impl RemnantUi {
                 found && project.has_artwork(),
                 crate::form::primary_button(tr("Motive platzieren")),
             )
-            .on_hover_text(tr("Legt alle geladenen Motive nach ihren Umrissen dicht in eine Ecke, sodass ein möglichst großer Rest bleibt. Passt alles auf ein Reststück, wird das kleinste ausreichende benutzt."))
+            .on_hover_text(tr("Legt alle geladenen Motive nach ihren Umrissen dicht in eine Ecke, sodass ein möglichst großer Rest bleibt."))
             .on_disabled_hover_text(tr("Dafür müssen ein Motiv geladen und ein Reststück erkannt sein."));
         if button.clicked()
             && let Some((_, Ok(detection))) = &self.result
@@ -532,7 +634,11 @@ impl RemnantUi {
                 rotation: self.rotation,
                 whole_files: whole,
             };
-            *action = Some(Action::Place(detection.remnants.clone(), settings));
+            let remnants = match self.selected() {
+                Some(index) => vec![detection.remnants[index].clone()],
+                None => detection.remnants.clone(),
+            };
+            *action = Some(Action::Place(remnants, settings));
             // Die Umrisse bleiben sichtbar, damit man das Ergebnis prüfen kann.
             self.keep = true;
             *close = true;

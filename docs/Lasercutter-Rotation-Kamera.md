@@ -48,11 +48,14 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   Motive darauf, ohne über Kanten oder Löcher zu ragen. Durchgerechnet werden
   alle Ecken und viele Reihenfolgen, die besten werden weiter verbessert. Es
   gewinnt die Anordnung, bei der am meisten passt, dann die mit großem freiem
-  Rechteck und wenig Verschnitt zwischen den Teilen. Reicht ein
-  Reststück für alles, wird das kleinste ausreichende benutzt.
+  Rechteck und wenig Verschnitt zwischen den Teilen.
+  - **Reststück**: „Automatisch“ nimmt das kleinste, auf das alles passt,
+    sonst mehrere. Ein bestimmtes wählt man in der Liste oder bei offenem
+    Fenster per Klick auf dem Bett (noch ein Klick hebt die Wahl auf).
   - **Abstand** gilt zwischen den Teilen, zur Materialkante der
     **Sicherheitsabstand** der Erkennung.
-  - **Drehen**: „Beliebig“ richtet Teile auch an schrägen Kanten aus, „Keine
+  - **Drehen**: „An Kanten ausrichten“ (Vorgabe) legt die Teile parallel zu den
+    Kanten, auch bei schräg liegenden Reststücken (ganze Grad). „Keine
     Drehung“ erhält etwa die Richtung der Holzmaserung.
   - **Jede Datei als Ganzes platzieren**: Aus werden ringsum ausgeschnittene
     Teile einzeln gelegt, Gravuren und Löcher darin bleiben bei ihrem Teil,

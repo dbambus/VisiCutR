@@ -18,7 +18,7 @@
 //! Löcher (schon ausgeschnittene Teile) bleiben als eigene Konturen erhalten.
 use crate::geometry::Contour;
 use crate::project::{Operation, Project};
-use crate::vectorize::{simplify_closed, trace};
+use crate::vectorize::{distance_to_segment, simplify_closed, trace};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -119,6 +119,37 @@ impl Remnant {
     /// Umriss und Löcher.
     pub fn contours(&self) -> impl Iterator<Item = &Contour> {
         std::iter::once(&self.outline).chain(&self.holes)
+    }
+
+    /// Ob der Punkt im Umriss liegt (auch in einem Loch).
+    pub fn contains(&self, p: [f64; 2]) -> bool {
+        contains(&self.outline, p)
+    }
+
+    /// Stelle für die Beschriftung: im Material, möglichst weit vom Rand. Die
+    /// Mitte des Rechtecks läge bei einer L-Form daneben.
+    pub fn label_point(&self) -> [f64; 2] {
+        const STEPS: usize = 24;
+        let [x, y, w, h] = self.bounds();
+        let step = |i: usize, size: f64| (i as f64 + 0.5) / STEPS as f64 * size;
+        let mut best = (0.0, [x + w / 2.0, y + h / 2.0]);
+        for p in (0..STEPS * STEPS).map(|i| [x + step(i % STEPS, w), y + step(i / STEPS, h)]) {
+            if !self.contains(p) || self.holes.iter().any(|hole| contains(hole, p)) {
+                continue;
+            }
+            let away = self
+                .contours()
+                .flat_map(|c| (0..c.len()).map(move |i| [c[i], c[(i + 1) % c.len()]]))
+                .map(|[a, b]| distance_to_segment(p, a, b))
+                .fold(f64::MAX, f64::min);
+            // Bei Gleichstand (langer Streifen) die Stelle näher zur Mitte.
+            let off = (p[0] - x - w / 2.0).hypot(p[1] - y - h / 2.0);
+            let score = away - off * 0.05;
+            if best.0 == 0.0 || score > best.0 {
+                best = (score, p);
+            }
+        }
+        best.1
     }
 
     /// Achsparalleles Rechteck `[x, y, w, h]` in mm.
@@ -663,6 +694,25 @@ mod tests {
         let [x, y, ..] = found.remnants[1].bounds();
         assert!(close(x, 120.0, 1.0) && close(y, 30.0, 1.0));
         assert!(found.remnants.iter().all(|r| r.holes.is_empty()));
+    }
+
+    #[test]
+    fn label_lies_inside_the_material() {
+        let l = Remnant {
+            outline: vec![
+                [0.0, 0.0],
+                [200.0, 0.0],
+                [200.0, 40.0],
+                [60.0, 40.0],
+                [60.0, 200.0],
+                [0.0, 200.0],
+            ],
+            holes: vec![vec![[10.0, 10.0], [50.0, 10.0], [50.0, 50.0], [10.0, 50.0]]],
+            area_mm2: 0.0,
+        };
+        assert!(!l.contains([100.0, 100.0]));
+        let p = l.label_point();
+        assert!(l.contains(p) && !contains(&l.holes[0], p), "{p:?}");
     }
 
     #[test]

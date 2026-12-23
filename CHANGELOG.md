@@ -9,8 +9,10 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
   geladenen Motive jetzt auf Wunsch selbst auf die erkannten Reststücke.
   Gerechnet wird mit den echten Umrissen, auch bei schrägen Kanten,
   Einbuchtungen und Löchern. Die Teile kommen dicht in eine Ecke, sodass ein
-  möglichst großer Rest bleibt; passt alles auf ein Reststück, wird das
-  kleinste ausreichende benutzt. Abstand und Drehung sind einstellbar.
+  möglichst großer Rest bleibt, und parallel zu den Kanten, auch wenn das
+  Reststück schräg liegt. Das Reststück lässt sich in der Liste oder per
+  Klick auf dem Bett wählen; sonst wird das kleinste ausreichende benutzt.
+  Abstand und Drehung sind einstellbar.
   Gravuren und Löcher bleiben bei ihrem Teil, auch noch nicht zugeordnete.
   Was nirgends passt, liegt
   danach rechts neben dem Bett und wird gemeldet.

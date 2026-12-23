@@ -4807,6 +4807,11 @@ impl VisiCutR {
             if overflowing {
                 painter.rect_filled(full, 0.0, Color32::from_gray(232));
             }
+            if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.remnants.click(view.to_mm(pos));
+            }
             self.paint_bed(&painter, view);
             match self.textures.active.as_ref().map(egui::TextureHandle::id) {
                 Some(texture) => {

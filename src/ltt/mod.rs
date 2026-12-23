@@ -575,6 +575,9 @@ fn max_overscan<'a>(parts: impl IntoIterator<Item = &'a Part>) -> f32 {
 /// Hints for the whole order: rotary clearance, experimental settings.
 fn job_warnings(project: &Project, views: &[Project], parts: &[Part], frame: Frame) -> Vec<String> {
     let mut warnings = Vec::new();
+    if let Some(hazard) = crate::materials::hazard(&project.material) {
+        warnings.push(format!("{}: {hazard}", project.material));
+    }
     for view in views {
         let count = crate::mapping::unmatched(view).len();
         if count > 0 {

@@ -2312,7 +2312,7 @@ fn individual(project: &Project) -> bool {
 fn style(operation: Operation) -> (&'static str, &'static str) {
     match operation {
         Operation::Cut => ("none", "#ff0000"),
-        Operation::Mark => ("none", "#0000ff"),
+        Operation::Mark => ("none", "#00ff00"),
         Operation::Engrave | Operation::Engrave3d => ("#000000", "none"),
     }
 }
@@ -2375,7 +2375,7 @@ fn with_document(project: &Project, body: &str, bounds: [f64; 4]) -> Result<Proj
 }
 
 /// Path data of a shape at its own origin and its bounds `[x, y, w, h]`.
-fn outline(shape: &Shape) -> Result<(String, [f64; 4]), ComposeError> {
+pub(crate) fn outline(shape: &Shape) -> Result<(String, [f64; 4]), ComposeError> {
     let positive = |v: f64| v.is_finite() && v > 0.0 && v <= 10_000.0;
     match shape {
         Shape::Rectangle {

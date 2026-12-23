@@ -193,7 +193,12 @@ fn part_files(
         }
         match (&step.filters, step.rest) {
             (_, true) => mappings.push(mapping(None, profile)),
-            (Some(filters), false) => mappings.push(mapping(Some(filters), profile)),
+            // VisiCut has no „or“: one mapping per condition.
+            (Some(filters), false) => {
+                for filters in std::iter::once(filters).chain(&step.alternatives) {
+                    mappings.push(mapping(Some(filters), profile.clone()));
+                }
+            }
             (None, false) => {
                 for &object in &step.objects {
                     if let Some(filter) = object_filter(object, &mut edits) {

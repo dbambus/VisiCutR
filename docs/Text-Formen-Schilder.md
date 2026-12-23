@@ -10,7 +10,7 @@ Das Menü **Objekt** ergänzt das Motiv ohne Umweg über Inkscape:
 - **Schild …**: Platte mit Eckenradius, 0, 2 oder 4 Löcher, optional ein
   markierter Rahmen und zentrierter Text – alles in einem Schritt.
 - Jedes neue Element wird je nach Wahl graviert (schwarz gefüllt), geschnitten
-  (rote Kontur) oder markiert (blaue Kontur). In der Einzelzuordnung landet es
+  (rote Kontur) oder markiert (grüne Kontur). In der Einzelzuordnung landet es
   im passenden Schritt; braucht die Gesamtbearbeitung ein zweites Verfahren,
   wechselt das Projekt zur Einzelzuordnung und das bisherige Motiv behält seine
   Werte. Neue Schritte erhalten das Materialprofil.

@@ -74,19 +74,34 @@
    wird direkt als LTT-Prozentwert übertragen (zulässig: 0,1–100 %).
    Bei fehlendem oder deaktiviertem Profil bleiben die Parameter manuell.
    **Eigenes Material …** erlaubt eine eigene Bezeichnung und Stärke.
+   Bekannte ungeeignete Materialien (PVC, Vinyl, Kunstleder, PTFE, ABS,
+   Faserverbundstoffe, Polystyrolschaum, Polycarbonat) erkennt VisiCutR am
+   Namen und warnt in der Seitenleiste, in der Vorschau und vor dem Senden.
+   Keine Warnung heißt nicht, dass ein Material erlaubt ist.
+   **Materialtest …** öffnet ein Raster aus 2 × 2 bis 6 × 6 Feldern mit
+   verschiedener Leistung (Spalten) und verschiedenem Tempo (Zeilen). Der
+   Bereich ist um das vorhandene Profil herum vorbelegt. Nach dem Lasern das
+   beste Feld anklicken und **Als Profil sichern**.
 4. Unter **Objektzuordnung** zwischen **Regeln**, **Gesamt** und **Einzeln**
    wählen. Geöffnete und hinzugefügte Dateien beginnen mit **Regeln** und der
-   Standardvorlage (Rot schneiden, Blau gravieren, Grün markieren);
-   VisiCut-Projekte (PLF) behalten ihre eigene Zuordnung. Objekte, die zu
-   keiner Regel passen, etwa schwarze Linien, werden nicht gelasert. Die
-   Arbeitsfläche zeigt sie grau gestrichelt, ein Hinweis über den Schritten und
-   vor dem Senden nennt ihre Anzahl; **Rest schneiden** ergänzt einen Schritt,
-   der sie schneidet. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
+   Standardvorlage: Schwarz und Bilder gravieren, Rot schneiden, Grün
+   markieren, Blau ignorieren. VisiCut-Projekte (PLF) behalten ihre eigene
+   Zuordnung. Objekte in anderen Farben werden erst einmal nicht gelasert; die
+   Arbeitsfläche zeigt sie grau gestrichelt, und ein Hinweis vor dem Senden
+   nennt ihre Anzahl. Unter **Objektzuordnung** steht dafür je Farbe eine Zeile
+   mit **Gravieren**, **Markieren**, **Schneiden** und **Ignorieren**. Die Wahl
+   gilt sofort und ergänzt den passenden Schritt; liegt die Maus auf der Zeile,
+   sind die Objekte auf der Arbeitsfläche gelb umrandet. **Rest schneiden**
+   schneidet bei mehreren Farben alle auf einmal. Jede Schrittkarte nennt ihre
+   Objekte nach Art und Farbe; liegt die Maus auf der Karte, sind sie auf der
+   Arbeitsfläche gelb umrandet. Die Karten stehen in der Reihenfolge des
+   Lasers: Gravieren, 3D-Gravur, Markieren, Schneiden. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
    (blau), **3D-Gravur** (orange), **Markieren** (grün) oder **Ignorieren**
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert
    werden („Bearbeitung anzeigen“ schaltet zurück auf das Original). **Regeln**: Schritte wählen Objekte nach Farbe, Linien- oder
-   Füllfarbe, Linienstärke, Gruppe/Ebene, Typ oder ID; ein Restschritt nimmt
+   Füllfarbe, Linienstärke, Gruppe/Ebene, Typ oder ID; weitere
+   Bedingungen lassen sich mit „oder“ ergänzen. Ein Restschritt nimmt
    alles Übrige, Ignorierregeln schließen Objekte aus. Vorlagen enthalten die
    FAU-Zuordnungen („rot schneiden, grün markieren, blau ignorieren, Rest
    gravieren“). Unter **Einstellungen → Job → Regeln und Vorlagen** stehen alle Vorlagen
@@ -260,6 +275,14 @@ laufen in einem eigenen Hilfsprozess (`visicutr --import-worker`), der nach
 dem Zeitlimit (Skripte 5 s, PDF 60 s) beendet wird und unter Linux
 höchstens 2 GB Speicher belegen darf: Eine präparierte Datei kann so
 VisiCutR nicht zum Absturz bringen.
+
+## Schalter „Profi“ und Anleitung
+
+Der Schalter **Profi** in der oberen Leiste zeigt Rasterverfahren, Auflösung,
+Helligkeit, Stempel-Schulter, Gravurrichtung, „Nur Umriss“, weitere
+Parametersätze und die Schnittreihenfolge. Ausgeschaltet gelten geänderte
+Werte weiter; ein Hinweis nennt sie. **Hilfe → Anleitung** (F1) zeigt diese
+Dokumentation im Programm, auch ohne Internet.
 
 ## Sprache, Updates und Zwischenspeicher
 

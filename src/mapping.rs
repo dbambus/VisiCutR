@@ -223,7 +223,7 @@ fn normalise(attribute: Attribute, value: &str) -> String {
 }
 
 /// Hue, saturation and value (0…360°, 0…1, 0…1) of `#rrggbb`.
-fn hsv(color: &str) -> Option<[f64; 3]> {
+pub(crate) fn hsv(color: &str) -> Option<[f64; 3]> {
     let hex = color.strip_prefix('#').filter(|h| h.len() == 6)?;
     let channel = |i: usize| {
         u8::from_str_radix(&hex[i..i + 2], 16)
@@ -424,7 +424,7 @@ pub(crate) fn resolve_steps(
 ) -> Result<Vec<Vec<usize>>, MappingError> {
     for filter in steps
         .iter()
-        .flat_map(|s| s.filters.iter().flatten())
+        .flat_map(|s| s.filters.iter().chain(&s.alternatives).flatten())
         .chain(ignore_filters.iter().flatten())
     {
         filter.validate()?;
@@ -451,7 +451,14 @@ pub(crate) fn resolve_steps(
         .map(|step: &JobStep| {
             let selected = match &step.filters {
                 _ if step.rest => return None,
-                Some(filters) => matching(filters),
+                Some(filters) if step.alternatives.is_empty() => matching(filters),
+                Some(filters) => {
+                    let mut all = matching(filters);
+                    all.extend(step.alternatives.iter().flat_map(|f| matching(f)));
+                    all.sort_unstable();
+                    all.dedup();
+                    all
+                }
                 None => step.objects.clone(),
             };
             for i in &selected {
@@ -539,6 +546,9 @@ pub struct Rule {
     /// `None` together with `rest`: the objects no other rule takes.
     #[serde(default)]
     pub filters: Option<Vec<Filter>>,
+    /// See [`JobStep::alternatives`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<Vec<Filter>>,
     #[serde(default)]
     pub rest: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -554,6 +564,7 @@ impl Rule {
         Self {
             operation,
             filters,
+            alternatives: Vec::new(),
             rest,
             outline: false,
         }
@@ -582,6 +593,7 @@ impl Predefined {
                 .filter(|s| s.filters.is_some() || s.rest)
                 .map(|s| Rule {
                     outline: s.outline,
+                    alternatives: s.alternatives.clone(),
                     ..Rule::new(s.operation, s.filters.clone(), s.rest)
                 })
                 .collect(),
@@ -604,15 +616,23 @@ fn color(value: &str) -> Vec<Filter> {
 pub fn predefined() -> Vec<Predefined> {
     let rule = Rule::new;
     vec![
-        // Reine RGB-Farben wie in vielen Laser-Workflows.
+        // The default for new projects. Pictures are always engraved.
         Predefined {
-            name: tr("Farben: Rot schneiden, Blau gravieren, Grün markieren").into(),
+            name: tr("Farben: Schwarz und Bilder gravieren, Rot schneiden, Grün markieren, Blau ignorieren").into(),
             rules: vec![
-                rule(Operation::Engrave, Some(color("#0000ff")), false),
+                Rule {
+                    alternatives: vec![vec![Filter {
+                        attribute: Attribute::Type,
+                        value: "Image".into(),
+                        compare: false,
+                        inverted: false,
+                    }]],
+                    ..rule(Operation::Engrave, Some(color("#000000")), false)
+                },
                 rule(Operation::Mark, Some(color("#00ff00")), false),
                 rule(Operation::Cut, Some(color("#ff0000")), false),
             ],
-            ignore: vec![],
+            ignore: vec![color("#0000ff")],
         },
         // fau-fablab/visicut-settings/mappings
         Predefined {
@@ -637,6 +657,16 @@ pub fn predefined() -> Vec<Predefined> {
             rules: vec![
                 rule(Operation::Cut, Some(color("#ff0000")), false),
                 rule(Operation::Engrave, None, true),
+            ],
+            ignore: vec![],
+        },
+        // Last, as a chosen default is stored by position.
+        Predefined {
+            name: tr("Farben: Rot schneiden, Blau gravieren, Grün markieren").into(),
+            rules: vec![
+                rule(Operation::Engrave, Some(color("#0000ff")), false),
+                rule(Operation::Mark, Some(color("#00ff00")), false),
+                rule(Operation::Cut, Some(color("#ff0000")), false),
             ],
             ignore: vec![],
         },
@@ -921,7 +951,7 @@ mod tests {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
             <path d="M0 0H10" stroke="#ed1c24" fill="none"/>
             <path d="M0 10H10" stroke="#00a651" fill="none"/>
-            <path d="M0 20H10" stroke="#2e3192" fill="none"/></svg>"##;
+            <path d="M0 20H10" stroke="#231f20" fill="none"/></svg>"##;
         let mut project = Project {
             svg: svg.into(),
             ..Default::default()

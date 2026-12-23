@@ -3,6 +3,17 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
+## 1.0.7 – unveröffentlicht
+
+- **Motive auf Reststücken platzieren:** „Reststücke erkennen“ legt die
+  geladenen Motive jetzt auf Wunsch selbst auf die erkannten Reststücke.
+  Gerechnet wird mit den echten Umrissen, auch bei schrägen Kanten,
+  Einbuchtungen und Löchern. Die Teile kommen dicht in eine Ecke, sodass ein
+  möglichst großer Rest bleibt; passt alles auf ein Reststück, wird das
+  kleinste ausreichende benutzt. Abstand und Drehung sind einstellbar.
+  Gravuren und Löcher bleiben bei ihrem Teil. Was nirgends passt, liegt
+  danach rechts neben dem Bett und wird gemeldet.
+
 ## 1.0.6 – 22.12.2026
 
 „Regeln“ als Standard, farbige Schrittkarten, Größe am Motiv, Winkelring

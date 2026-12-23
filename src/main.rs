@@ -453,6 +453,8 @@ fn restored(devices: &devices_ui::DeviceUi, mut project: Project) -> Project {
 /// beim Öffnen, Widerrufen und bei Werkzeugen, nicht beim Verschieben.
 type ProjectIdentity = (usize, usize, usize, usize);
 /// Ergebnis eines Werkzeugs im Hintergrund: Projekt und Hinweise.
+type PlacementResult = Result<visicut_core::compose::Nested, String>;
+
 type ComposedResult = Result<(Project, Vec<String>), String>;
 
 /// Was der Benutzer am Projekt einstellt, außer der Lage: Name, Material,
@@ -925,6 +927,11 @@ struct Background {
     after_preview: Option<Command>,
     /// Neu erzeugte Grafik eines parametrischen Teils (Projektstand, Ergebnis).
     parameters: Option<(ProjectIdentity, std::sync::mpsc::Receiver<ComposedResult>)>,
+    /// Auf Reststücken platzierte Motive (Teile davor, Ergebnis).
+    placement: Option<(
+        Vec<visicut_core::project::Part>,
+        std::sync::mpsc::Receiver<PlacementResult>,
+    )>,
     /// Lasercutter, Material und Senden aus der Befehlszeile; warten, bis
     /// die Dateien geöffnet sind.
     launch_options: Option<instance::Options>,
@@ -1112,6 +1119,7 @@ impl VisiCutR {
                 handed_over: None,
                 after_preview: None,
                 parameters: None,
+                placement: None,
                 launch_options: None,
                 page_choice: None,
                 pages_chosen: false,
@@ -2493,6 +2501,76 @@ impl VisiCutR {
         );
         if !notes.is_empty() {
             self.messages.alert = Some(notes.join("\n"));
+        }
+    }
+
+    /// Legt die Motive im Hintergrund auf die Reststücke; das Ergebnis
+    /// übernimmt `poll_placement`.
+    fn place_on_remnants(
+        &mut self,
+        ctx: &egui::Context,
+        remnants: Vec<visicut_core::remnant::Remnant>,
+        settings: visicut_core::compose::RemnantSettings,
+    ) {
+        let project = self.project.clone();
+        let before = project.all_parts();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(
+                visicut_core::compose::nest_into(&project, &remnants, &settings)
+                    .map_err(|e| e.to_string()),
+            );
+            repaint.request_repaint();
+        });
+        self.background.placement = Some((before, receiver));
+        self.messages.status = tr("Motive werden platziert …").into();
+    }
+
+    fn poll_placement(&mut self, ctx: &egui::Context) {
+        let Some((before, receiver)) = &self.background.placement else {
+            return;
+        };
+        if self.dialog_open() || self.busy() {
+            return;
+        }
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(tr("Platzieren unerwartet abgebrochen").into())
+            }
+        };
+        let current = *before == self.project.all_parts();
+        self.background.placement = None;
+        match result {
+            Ok(_) if !current => {
+                self.messages.status =
+                    tr("Motive wurden inzwischen geändert; bitte noch einmal platzieren").into();
+            }
+            Ok(nested) => {
+                // Nur die Lage: Material und Einstellungen können sich
+                // inzwischen geändert haben.
+                let mut project = self.project.clone();
+                project.set_all_parts(nested.project.all_parts(), nested.project.active_part);
+                project.remove_duplicate_lines |= nested.project.remove_duplicate_lines;
+                let mut notes = Vec::new();
+                if nested.missing > 0 {
+                    notes.push(tr!(
+                        "{missing} von {total} Teilen passen nicht auf die Reststücke und liegen rechts neben dem Bett",
+                        missing = nested.missing,
+                        total = nested.missing + nested.placed
+                    ));
+                }
+                self.apply_composed(ctx, project, notes);
+                if self.messages.alert.is_none() {
+                    self.messages.status = tr!(
+                        "{count} Teil(e) auf den Reststücken platziert · Bearbeiten › Widerrufen macht es rückgängig",
+                        count = nested.placed
+                    );
+                }
+            }
+            Err(e) => self.report(e),
         }
     }
 
@@ -6955,12 +7033,14 @@ impl eframe::App for VisiCutR {
         self.poll_send(ctx);
         self.poll_reading(ctx);
         self.poll_parameters(ctx);
+        self.poll_placement(ctx);
         // Während des Lesens oder Erzeugens könnte das Ergebnis das Projekt
         // noch ändern.
         // Ragt die Zeichnung nur über das Bett hinaus, fragt Senden nach.
         self.sendable = !self.busy()
             && self.background.reading.is_none()
             && self.background.parameters.is_none()
+            && self.background.placement.is_none()
             && (self.project.validate().is_ok() || self.project.needs_clipping());
         self.follow_device_origin();
         self.handle_close_request(ctx);
@@ -7109,7 +7189,7 @@ impl VisiCutR {
         {
             self.request(ctx, Replace::Vectorized { svg, name });
         }
-        if let Some(remnant_ui::Action::InsertPart(remnants)) = self.remnants.windows(
+        if let Some(action) = self.remnants.windows(
             ctx,
             &mut self.devices,
             &self.project,
@@ -7118,7 +7198,14 @@ impl VisiCutR {
             if self.busy() {
                 self.messages.status = tr("Bitte die laufende Übertragung abwarten").into();
             } else {
-                self.insert_remnants(ctx, &remnants);
+                match action {
+                    remnant_ui::Action::InsertPart(remnants) => {
+                        self.insert_remnants(ctx, &remnants);
+                    }
+                    remnant_ui::Action::Place(remnants, settings) => {
+                        self.place_on_remnants(ctx, remnants, settings);
+                    }
+                }
             }
         }
         self.remnants

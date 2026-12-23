@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use image::RgbaImage;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use visicut_core::compose::{NestRotation, RemnantSettings};
 use visicut_core::remnant::{self, Contrast, Detection, Options, Remnant};
 use visicut_core::{device, project::Project};
 use visicut_core::{i18n::tr, tr};
@@ -50,6 +51,8 @@ type Pending = Receiver<Result<Detection, String>>;
 pub enum Action {
     /// Umrisse als neues Teil an ihrer Stelle einfügen.
     InsertPart(Vec<Remnant>),
+    /// Geladene Motive auf die Reststücke legen.
+    Place(Vec<Remnant>, RemnantSettings),
 }
 
 pub struct RemnantUi {
@@ -66,6 +69,12 @@ pub struct RemnantUi {
     result: Option<(Input, Result<Detection, String>)>,
     /// Umrisse bleiben nach dem Schließen auf dem Arbeitsbett sichtbar.
     keep: bool,
+    /// Abstand der Teile beim Platzieren.
+    gap_mm: f64,
+    rotation: NestRotation,
+    /// Dateien zusammenlassen; ohne Wahl wie beim Verschachteln: mehrere
+    /// Dateien ja, eine einzelne nein.
+    whole_files: Option<bool>,
     problem: Option<String>,
 }
 
@@ -84,6 +93,9 @@ impl Default for RemnantUi {
             pending: None,
             result: None,
             keep: false,
+            gap_mm: 1.0,
+            rotation: NestRotation::Quarter,
+            whole_files: None,
             problem: None,
         }
     }
@@ -259,6 +271,9 @@ impl RemnantUi {
                 self.detection_options(ui);
                 ui.separator();
                 self.result_summary(ui);
+                ui.separator();
+                self.placement(ui, project, &mut action, &mut close);
+                ui.separator();
                 self.closing_buttons(ui, &mut action, &mut close);
             },
         );
@@ -455,6 +470,73 @@ impl RemnantUi {
                 "Die Umrisse stammen aus dem Kamerabild und sind nur so genau wie dessen Kalibrierung.",
             ),
         );
+    }
+
+    /// Abstand und Drehung der Teile, Knopf zum Platzieren.
+    fn placement(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        action: &mut Option<Action>,
+        close: &mut bool,
+    ) {
+        const FIELD: f32 = 170.0;
+        ui.strong(tr("Motive auf den Reststücken platzieren"));
+        crate::form::row(ui, tr("Abstand"), |ui| {
+            crate::form::unit_value(ui, &mut self.gap_mm, 0.0..=50.0, "mm", FIELD);
+        });
+        let label = |r: NestRotation| match r {
+            NestRotation::None => tr("Keine Drehung"),
+            NestRotation::Quarter => tr("Nur um 90°"),
+            NestRotation::Free => tr("Beliebig (ganze Grad)"),
+        };
+        crate::form::row(ui, tr("Drehen"), |ui| {
+            crate::form::Dropdown::from_id_salt("remnant_rotation")
+                .width(FIELD)
+                .selected_text(label(self.rotation))
+                .show_ui(ui, |ui| {
+                    for r in [
+                        NestRotation::None,
+                        NestRotation::Quarter,
+                        NestRotation::Free,
+                    ] {
+                        ui.selectable_value(&mut self.rotation, r, label(r));
+                    }
+                })
+                .response
+                .on_hover_text(tr(
+                    "Beliebig: Teile werden auch an schrägen Kanten des Reststücks ausgerichtet.",
+                ));
+        });
+        let mut whole = self.whole_files.unwrap_or(project.part_count() > 1);
+        if ui
+            .checkbox(&mut whole, tr("Jede Datei als Ganzes platzieren"))
+            .on_hover_text(tr("Aus: Ausgeschnittene Teile einer Datei werden einzeln platziert. Gravuren und Löcher bleiben bei ihrem Teil."))
+            .changed()
+        {
+            self.whole_files = Some(whole);
+        }
+        let found = matches!(&self.result, Some((_, Ok(d))) if !d.remnants.is_empty());
+        let button = ui
+            .add_enabled(
+                found && project.has_artwork(),
+                crate::form::primary_button(tr("Motive platzieren")),
+            )
+            .on_hover_text(tr("Legt alle geladenen Motive nach ihren Umrissen dicht in eine Ecke, sodass ein möglichst großer Rest bleibt. Passt alles auf ein Reststück, wird das kleinste ausreichende benutzt."))
+            .on_disabled_hover_text(tr("Dafür müssen ein Motiv geladen und ein Reststück erkannt sein."));
+        if button.clicked()
+            && let Some((_, Ok(detection))) = &self.result
+        {
+            let settings = RemnantSettings {
+                gap_mm: self.gap_mm,
+                rotation: self.rotation,
+                whole_files: whole,
+            };
+            *action = Some(Action::Place(detection.remnants.clone(), settings));
+            // Die Umrisse bleiben sichtbar, damit man das Ergebnis prüfen kann.
+            self.keep = true;
+            *close = true;
+        }
     }
 
     /// Anzeigen, Einfügen oder Verwerfen; jeder Knopf schließt den Dialog.

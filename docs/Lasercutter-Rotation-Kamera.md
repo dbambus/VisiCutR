@@ -43,6 +43,22 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
   Eingeblendet erscheint es auch im Reiter „Vorschau“ unter der Simulation;
   der Schalter **Kamerabild anzeigen** und ⟳ stehen dort ebenfalls.
   Das FAU-Kamerabild ist nur im FAU-Netz erreichbar.
+- **Reststücke erkennen …** (neben **Kamera**) zeigt die Umrisse von
+  Materialresten im Kamerabild. **Motive platzieren** legt alle geladenen
+  Motive darauf, ohne über Kanten oder Löcher zu ragen. Durchgerechnet werden
+  alle Ecken und mehrere Reihenfolgen; es gewinnt die Anordnung, bei der am
+  meisten passt und dann das größte freie Rechteck übrig bleibt. Reicht ein
+  Reststück für alles, wird das kleinste ausreichende benutzt.
+  - **Abstand** gilt zwischen den Teilen, zur Materialkante der
+    **Sicherheitsabstand** der Erkennung.
+  - **Drehen**: „Beliebig“ richtet Teile auch an schrägen Kanten aus, „Keine
+    Drehung“ erhält etwa die Richtung der Holzmaserung.
+  - **Jede Datei als Ganzes platzieren**: Aus werden ringsum ausgeschnittene
+    Teile einzeln gelegt, Gravuren und Löcher darin bleiben bei ihrem Teil,
+    reine Gravuren bleiben zusammen. Vorgabe: an bei mehreren Dateien, aus
+    bei einer.
+  - Was nicht passt, liegt danach rechts neben dem Bett. Widerrufen (⌘Z)
+    stellt die vorige Lage wieder her.
 - **Kamera-Einstellungen** (Einstellungen → Lasercutter → Kamera, aufgebaut
   wie VisiCuts Dialog): **Suchen** neben der Kamera-URL findet VisiCam-Kameras
   im lokalen Netz (UDP-Rundsendung „VisiCamDiscover“ an Port 8888, drei

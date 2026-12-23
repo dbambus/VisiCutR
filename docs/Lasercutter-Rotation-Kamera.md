@@ -46,8 +46,9 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
 - **Reststücke erkennen …** (neben **Kamera**) zeigt die Umrisse von
   Materialresten im Kamerabild. **Motive platzieren** legt alle geladenen
   Motive darauf, ohne über Kanten oder Löcher zu ragen. Durchgerechnet werden
-  alle Ecken und mehrere Reihenfolgen; es gewinnt die Anordnung, bei der am
-  meisten passt und dann das größte freie Rechteck übrig bleibt. Reicht ein
+  alle Ecken und viele Reihenfolgen, die besten werden weiter verbessert. Es
+  gewinnt die Anordnung, bei der am meisten passt, dann die mit großem freiem
+  Rechteck und wenig Verschnitt zwischen den Teilen. Reicht ein
   Reststück für alles, wird das kleinste ausreichende benutzt.
   - **Abstand** gilt zwischen den Teilen, zur Materialkante der
     **Sicherheitsabstand** der Erkennung.

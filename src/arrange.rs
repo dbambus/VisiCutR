@@ -7,21 +7,30 @@
 //! und halten den Abstand mindestens ein.
 //!
 //! Teile kommen dicht an dicht in eine Ecke statt in die Mitte. Welche Ecke,
-//! Reihenfolge und Drehung am besten sind, zeigt erst das Ergebnis: Alle
-//! werden durchgerechnet. Es gewinnt, wo am meisten Platz findet, dann, wo
-//! das größte zusammenhängende Rechteck übrig bleibt. Passt alles auf ein
-//! Reststück, wird das kleinste ausreichende benutzt.
-use crate::compose::{NestRotation, Orientation, turned};
+//! Reihenfolge und Drehung am besten sind, zeigt erst das Ergebnis: Viele
+//! Möglichkeiten werden durchgerechnet und die besten weiter verbessert. Es
+//! gewinnt, wo am meisten Platz findet, dann die Anordnung mit großem
+//! zusammenhängendem Rest und wenig Verschnitt zwischen den Teilen. Passt
+//! alles auf ein Reststück, wird das kleinste ausreichende benutzt.
+use crate::compose::{NestRotation, Orientation, convex_hull, turned};
 use crate::geometry::Contour;
 use crate::remnant::Remnant;
+use crate::vectorize::simplify_closed;
 use std::collections::HashMap;
 
 /// Feinste Rasterweite in mm.
 const CELL_MM: f64 = 0.5;
 /// Größere Flächen bekommen ein gröberes Raster mit höchstens so viel Zellen.
 const MAX_CELLS: f64 = 800_000.0;
-/// Ab so vielen Teilen nur eine statt drei Reihenfolgen.
+/// Ab so vielen Teilen weniger Anfangsversuche.
 const MANY_PARTS: usize = 40;
+/// So viele der besten Anfangsversuche werden weiter verbessert.
+const IMPROVED: usize = 8;
+/// Verschnitt zwischen den Teilen zählt so viel wie diese Fläche am Rest.
+const WASTE_WEIGHT: i64 = 2;
+/// Der erkannte Umriss ist fein gestuft; für die Richtung seiner Kanten
+/// werden Abweichungen bis hierhin begradigt (mm).
+const EDGE_TOLERANCE_MM: f64 = 2.0;
 /// Kanten auf einer Rasterlinie berühren die Zellen daneben nicht (in Zellen).
 const EPS: f64 = 5e-3;
 
@@ -367,6 +376,8 @@ struct Stamp {
     count: usize,
     /// Belegte Abschnitte `[Zeile, erste Zelle, Länge]`.
     runs: Vec<[i32; 3]>,
+    /// Konvexe Hülle der belegten Zellen.
+    hull: Vec<[f64; 2]>,
 }
 
 impl Stamp {
@@ -385,6 +396,11 @@ impl Stamp {
                 }
             }
         }
+        let corners = runs.iter().flat_map(|[y, x, length]| {
+            [(0, 0), (0, 1), (*length, 0), (*length, 1)]
+                .map(|(dx, dy)| [f64::from(x + dx), f64::from(y + dy)])
+        });
+        let hull = convex_hull(corners.collect());
         // Lange Abschnitte zuerst: Sie scheiden Plätze am schnellsten aus.
         runs.sort_by_key(|r| -r[2]);
         Self {
@@ -393,6 +409,7 @@ impl Stamp {
             h: mask.h,
             count: mask.count(),
             runs,
+            hull,
         }
     }
 }
@@ -431,15 +448,15 @@ impl Sheet {
         }
     }
 
-    /// Oberster, dann linker Platz ab Zeile `from`.
-    fn find(&self, stamp: &Stamp, from: usize) -> Option<[usize; 2]> {
-        if stamp.w > self.w || stamp.h > self.h {
+    /// Oberster, dann linker Platz innerhalb der ersten `width` Spalten.
+    fn find(&self, stamp: &Stamp, width: usize) -> Option<[usize; 2]> {
+        if stamp.w > width || stamp.h > self.h {
             return None;
         }
         let mut last = 0;
-        for y in from..=self.h - stamp.h {
+        for y in 0..=self.h - stamp.h {
             let mut x = 0;
-            'next: while x <= self.w - stamp.w {
+            'next: while x <= width - stamp.w {
                 // Der zuletzt störende Abschnitt stört meist wieder.
                 for i in std::iter::once(last).chain(0..stamp.runs.len()) {
                     let [dy, dx, length] = stamp.runs[i];
@@ -512,13 +529,15 @@ impl Sheet {
     }
 }
 
+/// Belegte Zellen, dann größtes freies Rechteck abzüglich Verschnitt.
+type Score = (usize, i64);
+
 /// Eine gefüllte Fläche.
 #[derive(Clone)]
 struct Fill {
     /// Teil und Platz.
     placed: Vec<(usize, Spot)>,
-    /// Belegte Zellen, Zellen im größten freien Rechteck.
-    score: (usize, usize),
+    score: Score,
 }
 
 struct Arranger<'a> {
@@ -532,7 +551,21 @@ struct Arranger<'a> {
     gap: f64,
 }
 
-/// Richtungen der längsten Kanten in ganzen Grad (0 bis 89), längste zuerst.
+/// Fläche eines Vielecks.
+fn polygon_area(points: &[[f64; 2]]) -> f64 {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+/// Richtungen der Hauptkanten in ganzen Grad (0 bis 89), längste zuerst.
+/// Leer, wenn keine Richtung heraussticht (Kreis, gerissener Rand).
 fn edge_directions(contours: &[Contour], count: usize) -> Vec<i32> {
     let mut lengths = [0.0; 90];
     for contour in contours {
@@ -546,10 +579,84 @@ fn edge_directions(contours: &[Contour], count: usize) -> Vec<i32> {
             }
         }
     }
-    let mut order: Vec<usize> = (0..90).filter(|d| lengths[*d] > 0.0).collect();
-    order.sort_by(|a, b| lengths[*b].total_cmp(&lengths[*a]));
-    order.truncate(count);
-    order.into_iter().map(|d| d as i32).collect()
+    let total: f64 = lengths.iter().sum();
+    let mut order: Vec<i32> = (0..90)
+        .filter(|d| lengths[*d as usize] > total * 0.12)
+        .collect();
+    order.sort_by(|a, b| lengths[*b as usize].total_cmp(&lengths[*a as usize]));
+    // Fast gleiche Richtungen (Rundung) nur einmal.
+    let mut result: Vec<i32> = Vec::new();
+    for direction in order {
+        let apart = |other: &i32| {
+            let d = (direction - other).abs();
+            d.min(90 - d) > 2
+        };
+        if result.len() < count && result.iter().all(apart) {
+            result.push(direction);
+        }
+    }
+    result
+}
+
+/// Führt `job` für 0 bis `count` auf allen Kernen aus; Ergebnisse in
+/// Reihenfolge, unabhängig von den Threads.
+fn parallel<T: Send>(count: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(count);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= count {
+                            return done;
+                        }
+                        done.push((i, job(i)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("Platzierung ohne Absturz"))
+            .collect()
+    });
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Einfacher Zufallsgenerator: gleiche Eingaben, gleiches Ergebnis.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % limit
+    }
+}
+
+/// Eine Ansicht der Fläche: gedreht und gespiegelt, gefüllt von oben links.
+struct View {
+    frame: i32,
+    symmetry: usize,
+    /// Ecke (mm) und Größe des ungespiegelten Rasters.
+    origin: [f64; 2],
+    size: [usize; 2],
+    sheet: Sheet,
+    stamps: HashMap<usize, Vec<Stamp>>,
+}
+
+/// Reihenfolge der Teile und nutzbare Breite in Hundertsteln.
+#[derive(Clone, PartialEq)]
+struct Plan {
+    order: Vec<usize>,
+    width: usize,
 }
 
 impl<'a> Arranger<'a> {
@@ -572,9 +679,12 @@ impl<'a> Arranger<'a> {
             .map(|part| {
                 let mut turns = vec![0];
                 if rotation == NestRotation::Free {
-                    // Die längste Kante des Teils an der Kante der Fläche.
-                    turns.extend(edge_directions(part, 1).into_iter().map(|d| -d));
-                    turns.dedup();
+                    // Die Hauptkanten des Teils an der Kante der Fläche, egal
+                    // wie es bisher gedreht ist.
+                    let edges = edge_directions(part, 2);
+                    if !edges.is_empty() {
+                        turns = edges.into_iter().map(|d| -d).collect();
+                    }
                 }
                 if rotation != NestRotation::None {
                     turns = turns
@@ -608,20 +718,26 @@ impl<'a> Arranger<'a> {
 
     /// Füllt eine Fläche mit möglichst vielen der Teile `wanted`.
     fn fill(&self, region: &Remnant, wanted: &[usize]) -> Fill {
-        // Schräge Flächen: Raster an ihren längsten Kanten ausrichten.
-        let mut frames = vec![0];
+        // Schräge Flächen: Raster an ihren Hauptkanten ausrichten.
+        let mut frames = Vec::new();
         if self.rotation == NestRotation::Free {
-            let outline = std::slice::from_ref(&region.outline);
-            for direction in edge_directions(outline, 3) {
-                if !frames.contains(&direction) {
-                    frames.push(direction);
-                }
+            let outline = simplify_closed(&region.outline, EDGE_TOLERANCE_MM);
+            frames = edge_directions(&[outline], 3);
+        }
+        if frames.is_empty() {
+            return self.fill_frames(region, wanted, &[0]);
+        }
+        let best = self.fill_frames(region, wanted, &frames);
+        if best.placed.len() < wanted.len() && !frames.contains(&0) {
+            let other = self.fill_frames(region, wanted, &[0]);
+            if other.score.0 > best.score.0 {
+                return other;
             }
         }
-        let jobs: Vec<(i32, usize)> = frames
-            .iter()
-            .flat_map(|frame| (0..8).map(move |symmetry| (*frame, symmetry)))
-            .collect();
+        best
+    }
+
+    fn fill_frames(&self, region: &Remnant, wanted: &[usize], frames: &[i32]) -> Fill {
         let grids: Vec<([f64; 2], Mask)> = frames.iter().map(|f| self.grid(region, *f)).collect();
         // Masken nur einmal je Drehung; doppelte (Rechteck um 180°) entfallen.
         let masks: HashMap<usize, Vec<(i32, Mask)>> = wanted
@@ -637,47 +753,99 @@ impl<'a> Arranger<'a> {
                 (part, different)
             })
             .collect();
-        let run = |(frame, symmetry): (i32, usize)| {
-            let index = frames.iter().position(|f| *f == frame).unwrap_or(0);
+        let views = parallel(frames.len() * 8, |i| {
+            let (index, symmetry) = (i / 8, i % 8);
             let (origin, grid) = &grids[index];
-            self.fill_view(frame, *origin, grid, symmetry, wanted, &masks)
-        };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(jobs.len());
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let mut results: Vec<(usize, Fill)> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut done = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(job) = jobs.get(i) else {
-                                return done;
-                            };
-                            done.push((i, run(*job)));
-                        }
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|w| w.join().expect("Platzierung ohne Absturz"))
-                .collect()
+            let view = |(degrees, mask): &(i32, Mask)| Stamp::new(*degrees, &mask.view(symmetry));
+            View {
+                frame: frames[index],
+                symmetry,
+                origin: *origin,
+                size: [grid.w, grid.h],
+                sheet: Sheet::new(&grid.view(symmetry)),
+                stamps: masks
+                    .iter()
+                    .map(|(part, turns)| (*part, turns.iter().map(view).collect()))
+                    .collect(),
+            }
         });
-        // Bei Gleichstand der erste Versuch, unabhängig von den Threads.
-        results.sort_by_key(|(i, _)| *i);
-        let mut best = Fill {
-            placed: Vec::new(),
-            score: (0, 0),
+        // Anfangsversuche: jede Ecke, mehrere Reihenfolgen und Breiten. Mit
+        // begrenzter Breite entstehen kompakte Blöcke statt langer Reihen.
+        let plans = self.first_plans(wanted, &masks);
+        let mut attempts: Vec<(usize, Plan, Attempt)> = parallel(views.len() * plans.len(), |i| {
+            let (view, plan) = (i / plans.len(), &plans[i % plans.len()]);
+            (view, plan.clone(), self.attempt(&views[view], plan))
+        });
+        // Stabil sortiert: Bei Gleichstand gewinnt der frühere Versuch.
+        attempts.sort_by_key(|a| std::cmp::Reverse(a.2.score));
+        attempts.truncate(IMPROVED);
+        // Die besten durch kleine Änderungen verbessern.
+        let rounds = if wanted.len() < 2 {
+            0
+        } else {
+            (6000 / wanted.len()).clamp(20, 400)
         };
-        for (_, fill) in results {
-            if fill.score > best.score {
-                best = fill;
+        let improved = parallel(attempts.len(), |i| {
+            let (view, plan, first) = &attempts[i];
+            let view = &views[*view];
+            let mut random = Random(0x9E37_79B9_7F4A_7C15 ^ (i as u64 + 1));
+            let (mut plan, mut best) = (plan.clone(), first.clone());
+            for _ in 0..rounds {
+                let next = changed(&plan, &best.missing, &mut random);
+                if next == plan {
+                    continue;
+                }
+                let attempt = self.attempt(view, &next);
+                // Gleich gute übernehmen: So bleibt die Suche nicht stecken.
+                if attempt.score >= best.score {
+                    (plan, best) = (next, attempt);
+                }
+            }
+            (view, best)
+        });
+        let mut best: Option<&(&View, Attempt)> = None;
+        for candidate in &improved {
+            if best.is_none_or(|b| candidate.1.score > b.1.score) {
+                best = Some(candidate);
             }
         }
-        best
+        best.map_or(
+            Fill {
+                placed: Vec::new(),
+                score: (0, 0),
+            },
+            |(view, attempt)| self.on_bed(view, attempt),
+        )
+    }
+
+    /// Reihenfolgen nach Größe, je mit verschiedenen Breiten.
+    fn first_plans(&self, wanted: &[usize], masks: &HashMap<usize, Vec<(i32, Mask)>>) -> Vec<Plan> {
+        let side = |p: usize| (masks[&p][0].1.w, masks[&p][0].1.h);
+        let sorted = |key: &dyn Fn(usize) -> usize| {
+            let mut order = wanted.to_vec();
+            order.sort_by_key(|p| std::cmp::Reverse(key(*p)));
+            order
+        };
+        let mut orders = vec![sorted(&|p| self.areas[p])];
+        let mut widths = vec![100];
+        if wanted.len() > 1 {
+            widths.extend([75, 50]);
+            if wanted.len() <= MANY_PARTS {
+                orders.push(sorted(&|p| side(p).0.max(side(p).1)));
+                orders.push(sorted(&|p| side(p).0.min(side(p).1)));
+                widths.extend([90, 60, 40, 30]);
+            }
+        }
+        orders.dedup();
+        orders
+            .iter()
+            .flat_map(|order| {
+                widths.iter().map(|width| Plan {
+                    order: order.clone(),
+                    width: *width,
+                })
+            })
+            .collect()
     }
 
     /// Freie Zellen der um `-frame` Grad gedrehten Fläche und die Ecke des
@@ -721,85 +889,28 @@ impl<'a> Arranger<'a> {
         ([e[0], e[1]], mask)
     }
 
-    /// Füllt eine Ansicht der Fläche von oben links in mehreren Reihenfolgen.
-    fn fill_view(
-        &self,
-        frame: i32,
-        origin: [f64; 2],
-        grid: &Mask,
-        symmetry: usize,
-        wanted: &[usize],
-        masks: &HashMap<usize, Vec<(i32, Mask)>>,
-    ) -> Fill {
-        let sheet = Sheet::new(&grid.view(symmetry));
-        let stamps: HashMap<usize, Vec<Stamp>> = masks
-            .iter()
-            .map(|(part, turns)| {
-                let view =
-                    |(degrees, mask): &(i32, Mask)| Stamp::new(*degrees, &mask.view(symmetry));
-                (*part, turns.iter().map(view).collect())
-            })
-            .collect();
-        let sorted = |key: &dyn Fn(usize) -> usize| {
-            let mut order = wanted.to_vec();
-            order.sort_by_key(|p| std::cmp::Reverse(key(*p)));
-            order
-        };
-        let side = |p: usize| (stamps[&p][0].w, stamps[&p][0].h);
-        let mut orders = vec![sorted(&|p| self.areas[p])];
-        if wanted.len() > 1 && wanted.len() <= MANY_PARTS {
-            orders.push(sorted(&|p| side(p).0.max(side(p).1)));
-            orders.push(sorted(&|p| side(p).0.min(side(p).1)));
-        }
-        let mut best: Option<Attempt> = None;
-        let mut tried: Vec<Vec<usize>> = Vec::new();
-        let mut retries = 3;
-        while let Some(order) = orders.pop() {
-            if tried.contains(&order) {
-                continue;
-            }
-            let attempt = self.fill_order(&sheet, &stamps, &order);
-            tried.push(order);
-            if best.as_ref().is_none_or(|b| attempt.score > b.score) {
-                best = Some(attempt);
-            }
-            // Was nicht passte, beim nächsten Versuch zuerst.
-            if orders.is_empty()
-                && retries > 0
-                && wanted.len() <= MANY_PARTS
-                && let Some(b) = &best
-                && !b.missing.is_empty()
-            {
-                retries -= 1;
-                let last = tried.last().into_iter().flatten();
-                let mut order = b.missing.clone();
-                order.extend(last.filter(|p| !b.missing.contains(p)));
-                orders.push(order);
-            }
-        }
-        let Some(best) = best else {
-            return Fill {
-                placed: Vec::new(),
-                score: (0, 0),
-            };
-        };
-        let placed = best
+    /// Die Plätze eines Versuchs auf dem Bett.
+    fn on_bed(&self, view: &View, attempt: &Attempt) -> Fill {
+        let placed = attempt
             .placed
             .iter()
             .map(|&(part, turn, at)| {
-                let stamp = &stamps[&part][turn];
-                let size = if symmetry & 4 == 0 {
+                let stamp = &view.stamps[&part][turn];
+                let size = if view.symmetry & 4 == 0 {
                     [stamp.w, stamp.h]
                 } else {
                     [stamp.h, stamp.w]
                 };
-                let [x, y] = original(at, size, [grid.w, grid.h], symmetry);
-                (part, self.spot(part, frame, stamp.degrees, origin, [x, y]))
+                let at = original(at, size, view.size, view.symmetry);
+                (
+                    part,
+                    self.spot(part, view.frame, stamp.degrees, view.origin, at),
+                )
             })
             .collect();
         Fill {
             placed,
-            score: best.score,
+            score: attempt.score,
         }
     }
 
@@ -827,20 +938,18 @@ impl<'a> Arranger<'a> {
     }
 
     /// Legt die Teile der Reihe nach so weit oben wie möglich ab.
-    fn fill_order(
-        &self,
-        sheet: &Sheet,
-        stamps: &HashMap<usize, Vec<Stamp>>,
-        order: &[usize],
-    ) -> Attempt {
-        let mut sheet = sheet.clone();
+    fn attempt(&self, view: &View, plan: &Plan) -> Attempt {
+        let mut sheet = view.sheet.clone();
+        let width = (sheet.w * plan.width / 100).max(1);
         let mut placed = Vec::new();
         let mut missing = Vec::new();
         let mut used = 0;
-        for &part in order {
+        let mut covered = 0;
+        let mut corners = Vec::new();
+        for &part in &plan.order {
             let mut best: Option<((usize, usize), usize, [usize; 2])> = None;
-            for (turn, stamp) in stamps[&part].iter().enumerate() {
-                if let Some(at) = sheet.find(stamp, 0) {
+            for (turn, stamp) in view.stamps[&part].iter().enumerate() {
+                if let Some(at) = sheet.find(stamp, width) {
                     let key = (at[1] + stamp.h, at[0] + stamp.w);
                     if best.is_none_or(|b| key < b.0) {
                         best = Some((key, turn, at));
@@ -851,26 +960,64 @@ impl<'a> Arranger<'a> {
                 missing.push(part);
                 continue;
             };
-            let stamp = &stamps[&part][turn];
+            let stamp = &view.stamps[&part][turn];
             sheet.block(stamp, at, self.gap);
             used += self.areas[part].max(1);
-            debug_assert!(stamp.count > 0);
+            covered += stamp.count as i64;
+            corners.extend(
+                stamp
+                    .hull
+                    .iter()
+                    .map(|p| [p[0] + at[0] as f64, p[1] + at[1] as f64]),
+            );
             placed.push((part, turn, at));
         }
+        let waste = polygon_area(&convex_hull(corners)) as i64 - covered;
         Attempt {
-            score: (used, sheet.largest_rectangle()),
+            score: (
+                used,
+                sheet.largest_rectangle() as i64 - WASTE_WEIGHT * waste.max(0),
+            ),
             placed,
             missing,
         }
     }
 }
 
-/// Ergebnis einer Reihenfolge.
+/// Der Plan mit einer kleinen zufälligen Änderung; was nicht passte, kommt
+/// weiter nach vorn.
+fn changed(plan: &Plan, missing: &[usize], random: &mut Random) -> Plan {
+    let mut plan = plan.clone();
+    let n = plan.order.len();
+    match random.below(4) {
+        0 => plan.width = 25 + random.below(76),
+        1 => plan.order.swap(random.below(n), random.below(n)),
+        _ => {
+            let from = if missing.is_empty() {
+                random.below(n)
+            } else {
+                let part = missing[random.below(missing.len())];
+                plan.order.iter().position(|p| *p == part).unwrap_or(0)
+            };
+            let part = plan.order.remove(from);
+            let to = if missing.is_empty() {
+                random.below(n)
+            } else {
+                random.below(from + 1)
+            };
+            plan.order.insert(to, part);
+        }
+    }
+    plan
+}
+
+/// Ergebnis eines Versuchs.
+#[derive(Clone)]
 struct Attempt {
     /// Teil, Drehung (Index) und Zelle.
     placed: Vec<(usize, usize, [usize; 2])>,
     missing: Vec<usize>,
-    score: (usize, usize),
+    score: Score,
 }
 
 /// Verteilt die Teile (Linien in mm) auf die Flächen. Zwischen Teilen bleibt
@@ -1109,6 +1256,55 @@ mod tests {
         assert!(check(&parts, &regions, 1.0, &quarter) < 2);
         let free = arrange(&parts, &regions, 1.0, NestRotation::Free);
         assert_eq!(check(&parts, &regions, 1.0, &free), 2);
+    }
+
+    #[test]
+    fn stepped_camera_outlines_do_not_tilt_the_parts() {
+        // Ein um 12° liegendes Stück, dessen Kanten wie im Kamerabild in
+        // halben Millimetern gestuft sind.
+        let exact = &rotate_all(&[rect(0.0, 0.0, 326.0, 236.0)], 12)[0];
+        let mut outline: Contour = Vec::new();
+        for s in exact.windows(2) {
+            for k in 0..300 {
+                let t = f64::from(k) / 300.0;
+                let p = [0, 1].map(|a| s[0][a] + (s[1][a] - s[0][a]) * t);
+                outline.push(p.map(|v| (v * 2.0).round() / 2.0));
+            }
+        }
+        let outline = simplify_closed(&outline, 0.5);
+        let regions = [region(outline, vec![])];
+        let l = vec![
+            [0.0, 0.0],
+            [120.0, 0.0],
+            [120.0, 40.0],
+            [40.0, 40.0],
+            [40.0, 120.0],
+            [0.0, 120.0],
+            [0.0, 0.0],
+        ];
+        let mut parts = vec![
+            vec![rect(0.0, 0.0, 150.0, 90.0)],
+            vec![l],
+            vec![rect(0.0, 0.0, 160.0, 50.0)],
+        ];
+        // Auch ein zweites Mal, ausgehend von den schon gedrehten Teilen.
+        for _ in 0..2 {
+            let spots = arrange(&parts, &regions, 1.0, NestRotation::Free);
+            assert_eq!(check(&parts, &regions, 1.0, &spots), 3);
+            parts = parts
+                .iter()
+                .zip(&spots)
+                .map(|(part, spot)| placed(part, spot.as_ref().unwrap()))
+                .collect();
+            for part in &parts {
+                assert_eq!(edge_directions(part, 1), [12]);
+            }
+            // Dicht beieinander: höchstens ein Drittel Verschnitt.
+            let hull = convex_hull(parts.iter().flatten().flatten().copied().collect());
+            let covered: f64 = parts.iter().map(|p| polygon_area(&p[0])).sum();
+            let share = covered / polygon_area(&hull);
+            assert!(share > 0.67, "{share}");
+        }
     }
 
     #[test]

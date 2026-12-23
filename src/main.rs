@@ -1,9 +1,12 @@
+mod assign_ui;
 mod compose_ui;
 mod devices_ui;
 mod file_types;
 mod font_preview;
 mod form;
+mod help_ui;
 mod jobs_ui;
+mod material_test_ui;
 mod object_bar;
 mod open_files;
 mod page_choice_ui;
@@ -70,6 +73,8 @@ enum Command {
     ReportBug,
     About,
     Materials,
+    /// Testraster für Leistung und Tempo des gewählten Materials.
+    MaterialTest,
     Preview,
     Send,
     Text,
@@ -159,6 +164,7 @@ impl Command {
             Self::ReportBug => tr("Fehler melden …"),
             Self::About => tr("Über VisiCutR"),
             Self::Materials => tr("Materialbibliothek …"),
+            Self::MaterialTest => tr("Materialtest …"),
             Self::Preview => tr("Vorschau & Zeit …"),
             Self::Send => tr("An Lasercutter senden …"),
             Self::Text => tr("Text …"),
@@ -218,6 +224,7 @@ impl Command {
             Self::RotateLeft => (Modifiers::COMMAND, Key::Comma),
             Self::RotateRight => (Modifiers::COMMAND, Key::Period),
             Self::Demo
+            | Self::MaterialTest
             | Self::Vectorize
             | Self::Remnants
             | Self::Shortcuts
@@ -395,6 +402,7 @@ enum Replace {
     Vectorized { svg: String, name: String },
     Calibration(Vec<[f64; 2]>),
     ShiftPattern(f32),
+    MaterialTest(visicut_core::material_test::TestSettings),
     Quit,
 }
 
@@ -823,6 +831,8 @@ struct VisiCutR {
     vectorize: vectorize_ui::VectorizeUi,
     remnants: remnant_ui::RemnantUi,
     compose: compose_ui::ComposeUi,
+    material_test: material_test_ui::MaterialTestUi,
+    help: help_ui::HelpUi,
     history: History<Snapshot>,
     /// Laufende Änderung von Lage oder Größe (Ziehen, Felder).
     gesture: Gesture,
@@ -1044,6 +1054,8 @@ impl VisiCutR {
         }
         #[cfg(feature = "screenshot")]
         app.apply_screenshot_arguments();
+        #[cfg(feature = "screenshot")]
+        cc.egui_ctx.set_embed_viewports(true);
         if !launch.standalone {
             app.listen_as_instance(&cc.egui_ctx);
         }
@@ -1056,8 +1068,9 @@ impl VisiCutR {
     fn initial(
         settings: settings::AppSettings,
         devices: devices_ui::DeviceUi,
-        jobs: jobs_ui::JobUi,
+        mut jobs: jobs_ui::JobUi,
     ) -> Self {
+        jobs.expert = settings.expert();
         Self {
             project: Project::default(),
             textures: Textures {
@@ -1129,6 +1142,8 @@ impl VisiCutR {
             vectorize: vectorize_ui::VectorizeUi::default(),
             remnants: remnant_ui::RemnantUi::default(),
             compose: compose_ui::ComposeUi::default(),
+            material_test: Default::default(),
+            help: Default::default(),
             history: History::default(),
             gesture: Gesture::default(),
             settings,
@@ -1180,7 +1195,7 @@ impl VisiCutR {
                 .get(index + 1)
                 .map(|path| (PathBuf::from(path), 0));
         }
-        // Reiter für die Aufnahme: `--page preview|materials|job|general|devices|rotate`.
+        // Reiter für die Aufnahme: `--page preview|materials|job|general|devices|rotate|help|material-test`.
         if let Some(index) = arguments.iter().position(|argument| argument == "--page") {
             match arguments.get(index + 1).map(String::as_str) {
                 Some("preview") => self.navigation.show_preview = true,
@@ -1190,6 +1205,9 @@ impl VisiCutR {
                 Some("general") => self.show_settings(SettingsPage::General),
                 Some("addins") => self.show_settings(SettingsPage::AddIns),
                 Some("rotate") => self.canvas.rotating = true,
+                // Eigene Fenster kommen für die Aufnahme ins Hauptfenster.
+                Some("help") => self.help.open(),
+                Some("material-test") => self.material_test.open(),
                 _ => {}
             }
         }
@@ -1889,7 +1907,8 @@ impl VisiCutR {
         // Ein zugeschnittenes Projektteil liegt dort, wo es im Projekt lag.
         self.project.x_mm += imported.offset_mm[0] as f32;
         self.project.y_mm += imported.offset_mm[1] as f32;
-        if !brings_assignment(path) {
+        let rules = !brings_assignment(path);
+        if rules {
             self.jobs.start_with_rules(&mut self.project);
         }
         if !imported.extra_parts.is_empty() {
@@ -2129,6 +2148,7 @@ impl VisiCutR {
             })
             .collect();
         let mut rest = graphics.as_slice();
+        // Teile, die in diesem Aufruf mit den Regeln beginnen.
         if self.project.svg.is_empty() {
             if let Err(e) = self.open_path(ctx, &rest[0]) {
                 notes.insert(0, e);
@@ -2309,6 +2329,7 @@ impl VisiCutR {
             Replace::Vectorized { svg, name } => self.import(ctx, svg, name, Vec::new()),
             Replace::Calibration(points) => self.calibration_page(ctx, &points),
             Replace::ShiftPattern(power) => self.shift_pattern(ctx, power),
+            Replace::MaterialTest(test) => self.material_test_pattern(ctx, &test),
             // Auch nach den Rückfragen nicht mitten in einer Übertragung.
             Replace::Quit if self.busy() => {
                 self.messages.status =
@@ -2764,6 +2785,50 @@ impl VisiCutR {
         Ok(())
     }
 
+    /// Testraster für das gewählte Material als neues Projekt.
+    fn material_test_pattern(
+        &mut self,
+        ctx: &egui::Context,
+        test: &visicut_core::material_test::TestSettings,
+    ) -> Result<(), String> {
+        let labels = material_test_ui::labels(self.jobs.active(), &self.project);
+        let pattern = visicut_core::material_test::project(&self.project, test, labels)
+            .map_err(|e| e.to_string())?;
+        self.import(
+            ctx,
+            pattern.svg.clone(),
+            pattern.name.clone(),
+            pattern.steps.clone(),
+        )?;
+        self.project = pattern;
+        self.navigation.page = Page::Prepare;
+        self.messages.status = tr(
+            "Testraster geöffnet: auf ein Reststück legen, senden und danach das beste Feld wählen.",
+        )
+        .into();
+        Ok(())
+    }
+
+    /// Fenster „Materialtest“ und seine Aktionen.
+    fn material_test_window(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.jobs.ask_material_test) {
+            self.material_test.open();
+        }
+        match self
+            .material_test
+            .window(ctx, self.jobs.active(), &self.project)
+        {
+            Some(material_test_ui::Action::Pattern(test)) => {
+                self.request(ctx, Replace::MaterialTest(test));
+            }
+            Some(material_test_ui::Action::Store(profile)) => {
+                self.material_test.status =
+                    Some(self.jobs.store_profile(&self.project, profile, false));
+            }
+            None => {}
+        }
+    }
+
     fn choose_file(&mut self, ctx: &egui::Context) {
         if self.busy() {
             return;
@@ -3009,6 +3074,15 @@ impl VisiCutR {
                 {
                     clicked = Some(Command::Preview);
                 }
+                ui.add_space(4.0);
+                if form::top_switch(ui, self.jobs.expert, tr("Profi"))
+                    .on_hover_text(tr("Zeigt auch Rasterverfahren, Auflösung, weitere Parametersätze und die Schnittreihenfolge"))
+                    .clicked()
+                {
+                    self.jobs.expert = !self.jobs.expert;
+                    self.settings.expert = Some(self.jobs.expert);
+                    self.save_settings();
+                }
             });
         });
         clicked
@@ -3062,6 +3136,17 @@ impl VisiCutR {
         // Volle Fensterbreite wie die übrigen Einstellungsseiten.
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if !self.jobs.expert {
+                form::section(ui, tr("Schnittreihenfolge"), |ui| {
+                    form::caption(
+                        ui,
+                        tr!(
+                            "{order}. Zum Ändern oben „Profi“ einschalten.",
+                            order = jobs_ui::cut_order_title(self.project.cut_order)
+                        ),
+                    );
+                });
+            } else {
             form::section(ui, tr("Schnittreihenfolge"), |ui| {
                 form::caption(
                     ui,
@@ -3092,6 +3177,7 @@ impl VisiCutR {
                     ui.add_space(2.0);
                 }
             });
+            }
             // Regeln und Ignorieren gehören wie die Reihenfolge zum Projekt; die
             // Schritte selbst stehen unter „Vorbereiten“.
             form::section(ui, tr("Regeln und Vorlagen"), |ui| {
@@ -3520,6 +3606,7 @@ impl VisiCutR {
             | Command::ReportBug
             | Command::About
             | Command::Materials => true,
+            Command::MaterialTest => !self.busy(),
         }
     }
 
@@ -3566,10 +3653,7 @@ impl VisiCutR {
                 self.canvas.zoom =
                     workspace::actual_size_zoom(self.canvas.view_scale / self.canvas.zoom)
             }
-            Command::Manual => ctx.open_url(egui::OpenUrl::new_tab(format!(
-                "{}#readme",
-                visicut_core::update::REPOSITORY
-            ))),
+            Command::Manual => self.help.open(),
             Command::ReportBug => ctx.open_url(egui::OpenUrl::new_tab(format!(
                 "{}/issues/new",
                 visicut_core::update::REPOSITORY
@@ -3577,6 +3661,7 @@ impl VisiCutR {
             Command::Shortcuts => self.navigation.show_shortcuts = true,
             Command::About => self.show_settings(SettingsPage::General),
             Command::Materials => self.show_settings(SettingsPage::Materials),
+            Command::MaterialTest => self.material_test.open(),
             Command::Preview => self.navigation.show_preview = true,
             Command::Send => self.send(ctx),
             Command::Text => self.compose.open(compose_ui::Tool::Text),
@@ -3796,6 +3881,8 @@ impl VisiCutR {
             self.menu_item(ui, Command::ClearRecent, clicked);
         });
         self.menu_item(ui, Command::ClearCache, clicked);
+        ui.separator();
+        self.menu_item(ui, Command::MaterialTest, clicked);
         ui.separator();
         for command in [
             Command::Save,
@@ -5248,8 +5335,10 @@ impl VisiCutR {
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
             .filter(|p| bed.contains(*p) && ui.rect_contains_pointer(bed));
-        let wanted =
-            objects_mode && (pointer.is_some() || !self.jobs.selected_objects().is_empty());
+        // Karte unter der Maus: ihre Objekte, in jeder Zuordnungsart.
+        let step = std::mem::take(&mut self.jobs.step_hover);
+        let wanted = !step.is_empty()
+            || objects_mode && (pointer.is_some() || !self.jobs.selected_objects().is_empty());
         let ready = wanted && self.object_outlines_ready(ui, key);
         let origin = [self.project.x_mm as f64, self.project.y_mm as f64];
         let to_screen = |contour: &visicut_core::geometry::Contour| -> Vec<Pos2> {
@@ -5262,7 +5351,7 @@ impl VisiCutR {
                 .collect()
         };
         self.jobs.canvas_hover = match pointer {
-            Some(pos) if ready && self.canvas.handle_drag.is_none() => {
+            Some(pos) if objects_mode && ready && self.canvas.handle_drag.is_none() => {
                 let [x, y] = view.to_mm(pos);
                 let mm = [
                     f64::from(x - self.project.x_mm),
@@ -5277,7 +5366,7 @@ impl VisiCutR {
         // Gewählte Objekte: gelb mit dunkler Mitte, wie das Objekt unter der
         // Maus, aber schmaler.
         if ready && let Some((_, outlines)) = &self.canvas.all_outlines {
-            for &index in self.jobs.selected_objects() {
+            for &index in self.jobs.selected_objects().iter().chain(&step) {
                 for contour in outlines.get(index).into_iter().flatten() {
                     let points = to_screen(contour);
                     painter.add(egui::Shape::line(
@@ -7221,6 +7310,8 @@ impl VisiCutR {
         self.poll_lab(ctx);
         self.lab_window(ctx);
         self.shortcuts_window(ctx);
+        self.help.window(ctx);
+        self.material_test_window(ctx);
         let device_action = self
             .devices
             .windows(ctx, &mut self.project, &mut self.messages.status);

@@ -18,6 +18,34 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
   Gravuren und Löcher bleiben bei ihrem Teil, auch noch nicht zugeordnete.
   Was nirgends passt, liegt
   danach rechts neben dem Bett und wird gemeldet.
+- **Neue Standardregel:** Schwarz und Bilder gravieren, Rot schneiden, Grün
+  markieren, Blau ignorieren. Die bisherige Regel (Blau gravieren) steht
+  weiter unter den Vorlagen; eigene Vorlagen und Projekte ändern sich nicht.
+  Neue Elemente zum Markieren sind jetzt grün statt blau.
+- **Andere Farben unter „Objektzuordnung“:** Für Objekte, die zu keiner Regel
+  passen, steht dort je Farbe eine Zeile mit Gravieren, Markieren, Schneiden
+  und Ignorieren. Unter der Maus sind sie auf der Arbeitsfläche umrandet.
+- **„Oder“ in Regeln:** Ein Schritt kann mehrere Bedingungen mit „oder“
+  verbinden. Projekte, die das nutzen (auch die neue Standardregel), öffnet
+  VisiCutR erst ab dieser Fassung.
+- **Schrittkarten:** Jede Karte nennt ihre Objekte nach Art und Farbe; liegt
+  die Maus auf ihr, sind sie auf der Arbeitsfläche gelb umrandet. Die Karten
+  stehen in der Reihenfolge des Lasers: Gravuren zuerst, Schneiden zuletzt.
+- **Materialtest:** „Materialtest …“ in der Seitenleiste öffnet ein
+  beschriftetes Raster aus Feldern mit verschiedener Leistung und
+  verschiedenem Tempo. Das beste Feld wird per Klick zum Profil für Material
+  und Stärke.
+- **Schalter „Profi“:** Rasterverfahren, Auflösung, weitere Parametersätze,
+  „Nur Umriss“ und Schnittreihenfolge erscheinen nur noch, wenn er an ist.
+  Wer VisiCutR schon benutzt, startet mit eingeschaltetem Schalter. Geänderte
+  Werte gelten auch verborgen weiter; ein Hinweis nennt sie.
+- **Anleitung in der App:** „Hilfe → Anleitung“ (F1) zeigt die deutsche
+  Dokumentation ohne Internet, neu mit „Erste Schritte“. Leistung, Tempo,
+  Durchgänge und die Zuordnungsarten werden beim Überfahren erklärt.
+- **Warnung bei ungeeignetem Material:** PVC, Vinyl, Kunstleder, PTFE, ABS,
+  Faserverbundstoffe, Polystyrolschaum und Polycarbonat werden am Namen
+  erkannt; die Warnung steht in der Seitenleiste, der Vorschau und vor dem
+  Senden. Bei „Eigenes Material“ erscheint ein allgemeiner Hinweis.
 
 ## 1.0.6 – 22.12.2026
 

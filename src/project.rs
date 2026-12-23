@@ -447,6 +447,10 @@ pub struct JobStep {
     pub passes: u32,
     #[serde(default)]
     pub filters: Option<Vec<Filter>>,
+    /// Further conditions of a rule: objects matching any of these belong to
+    /// the step as well („oder“), e.g. black objects or images.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<Vec<Filter>>,
     #[serde(default)]
     pub rest: bool,
     #[serde(default = "RasterSettings::legacy")]
@@ -480,6 +484,7 @@ impl JobStep {
             speed_percent: 100.0,
             passes: 1,
             filters: None,
+            alternatives: Vec::new(),
             rest: false,
             raster: RasterSettings::default(),
             additional: Vec::new(),
@@ -1292,13 +1297,16 @@ impl Project {
             if (step.rest || step.filters.is_some()) && !step.objects.is_empty() {
                 return Err(ProjectError::RuleWithObjects);
             }
-            if step.rest && step.filters.is_some() {
+            if step.rest && step.filters.is_some()
+                || step.filters.is_none() && !step.alternatives.is_empty()
+            {
                 return Err(ProjectError::RestWithFilters);
             }
             for filter in step
                 .filters
                 .iter()
                 .flatten()
+                .chain(step.alternatives.iter().flatten())
                 .chain(self.ignore_filters.iter().flatten())
             {
                 filter.validate()?;
@@ -1392,6 +1400,7 @@ fn validate_part_values(part: &Part) -> Result<(), ProjectError> {
             .filters
             .iter()
             .flatten()
+            .chain(step.alternatives.iter().flatten())
             .chain(part.ignore_filters.iter().flatten())
         {
             filter.validate()?;
@@ -1455,7 +1464,7 @@ fn processed(placed: Placed, similar_colors: bool) -> Processed {
     for step in placed.steps {
         step.objects.hash(&mut hasher);
         step.rest.hash(&mut hasher);
-        format!("{:?}", step.filters).hash(&mut hasher);
+        format!("{:?}", (&step.filters, &step.alternatives)).hash(&mut hasher);
     }
     format!("{:?}", placed.ignore_filters).hash(&mut hasher);
     similar_colors.hash(&mut hasher);

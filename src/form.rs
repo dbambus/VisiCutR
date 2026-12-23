@@ -529,6 +529,39 @@ pub fn top_tab(ui: &mut egui::Ui, selected: bool, title: &str) -> egui::Response
     )
 }
 
+/// Beschrifteter Schalter auf der dunklen Leiste.
+pub fn top_switch(ui: &mut egui::Ui, on: bool, title: &str) -> egui::Response {
+    let font = egui::FontId::proportional(14.0);
+    let text = Color32::from_gray(232);
+    let galley = ui.painter().layout_no_wrap(title.to_owned(), font, text);
+    let size = Vec2::new(galley.size().x + 44.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, title)
+    });
+    let track = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 18.0, rect.center().y),
+        Vec2::new(34.0, 18.0),
+    );
+    let position = ui.ctx().animate_bool_responsive(response.id, on);
+    let fill = if on { ACCENT } else { Color32::from_gray(105) };
+    ui.painter().rect_filled(track, 9.0, fill);
+    let x = egui::lerp(track.left() + 9.0..=track.right() - 9.0, position);
+    ui.painter()
+        .circle_filled(egui::pos2(x, track.center().y), 7.0, Color32::WHITE);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0, Color32::WHITE),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, text);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Symbol auf der dunklen Leiste (Haus für das Datei-Menü).
 pub fn top_icon(ui: &mut egui::Ui, icon: crate::object_bar::Icon) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(48.0, 40.0), egui::Sense::click());

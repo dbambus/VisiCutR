@@ -795,6 +795,7 @@ fn template(
                     Profile::Raster3d { .. } => (Operation::Engrave3d, false),
                 };
                 template.rules.push(Rule {
+                    alternatives: Vec::new(),
                     operation,
                     rest: filters.is_none(),
                     filters,

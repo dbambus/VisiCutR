@@ -56,7 +56,8 @@ Die Auswahl im Inspektor bestimmt Ziel und verfügbare Funktionen.
     Drehung“ erhält etwa die Richtung der Holzmaserung.
   - **Jede Datei als Ganzes platzieren**: Aus werden ringsum ausgeschnittene
     Teile einzeln gelegt, Gravuren und Löcher darin bleiben bei ihrem Teil,
-    reine Gravuren bleiben zusammen. Vorgabe: an bei mehreren Dateien, aus
+    auch noch nicht zugeordnete. Liegt eine Gruppe über mehreren Teilen,
+    bleiben diese zusammen, ebenso reine Gravuren. Vorgabe: an bei mehreren Dateien, aus
     bei einer.
   - Was nicht passt, liegt danach rechts neben dem Bett. Widerrufen (⌘Z)
     stellt die vorige Lage wieder her.

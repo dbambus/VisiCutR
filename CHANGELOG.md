@@ -11,7 +11,8 @@ Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflo
   Einbuchtungen und Löchern. Die Teile kommen dicht in eine Ecke, sodass ein
   möglichst großer Rest bleibt; passt alles auf ein Reststück, wird das
   kleinste ausreichende benutzt. Abstand und Drehung sind einstellbar.
-  Gravuren und Löcher bleiben bei ihrem Teil. Was nirgends passt, liegt
+  Gravuren und Löcher bleiben bei ihrem Teil, auch noch nicht zugeordnete.
+  Was nirgends passt, liegt
   danach rechts neben dem Bett und wird gemeldet.
 
 ## 1.0.6 – 22.12.2026

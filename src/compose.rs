@@ -1393,34 +1393,7 @@ fn connected(
     let groups: Vec<Vec<usize>> = if whole {
         vec![(0..parts.len()).collect()]
     } else {
-        // Only what is cut out all around is a piece of its own. The rest
-        // (a drawing that is only engraved, single cuts) stays one drawing.
-        let mut pieces = Vec::new();
-        let mut loose = Vec::new();
-        for group in crate::arrange::groups(&lines) {
-            let is_cut = group
-                .members
-                .iter()
-                .any(|p| parts[*p].objects.iter().any(|o| cut[*o]));
-            if group.solid && is_cut {
-                pieces.push(group.members);
-            } else {
-                loose.extend(group.members);
-            }
-        }
-        // Objects without lines (ignored ones) go with another piece.
-        if loose.iter().all(|p| lines[*p].is_empty())
-            && let Some(first) = pieces.first_mut()
-        {
-            first.append(&mut loose);
-            first.sort_unstable();
-        }
-        if !loose.is_empty() {
-            loose.sort_unstable();
-            pieces.push(loose);
-        }
-        pieces.sort_by_key(|p| p[0]);
-        pieces
+        separate_pieces(view, &parts, &lines, &cut)
     };
     let mut parts: Vec<Option<Part>> = parts.into_iter().map(Some).collect();
     let mut joined = Vec::new();
@@ -1442,6 +1415,97 @@ fn connected(
         outlines.push(outline);
     }
     Ok((joined, outlines))
+}
+
+/// Which parts of a file (by index) are placed together. Only what is cut out
+/// all around is a piece of its own; everything else stays exactly where it is
+/// on its piece, whether it is processed or not. An element lying on several
+/// pieces (a group of engravings) keeps these together. Processed drawings
+/// outside any piece stay one drawing. `lines` are those of the processed
+/// objects of every part.
+fn separate_pieces(
+    view: &Project,
+    parts: &[Part],
+    lines: &[Vec<Contour>],
+    cut: &[bool],
+) -> Vec<Vec<usize>> {
+    let (cutting, others): (Vec<usize>, Vec<usize>) =
+        (0..parts.len()).partition(|p| parts[*p].objects.iter().any(|o| cut[*o]));
+    let cut_lines: Vec<Vec<Contour>> = cutting.iter().map(|p| lines[*p].clone()).collect();
+    let mut pieces: Vec<Vec<usize>> = Vec::new();
+    let mut loose = Vec::new();
+    for group in crate::arrange::groups(&cut_lines) {
+        let members = group.members.iter().map(|m| cutting[*m]);
+        if group.solid {
+            pieces.push(members.collect());
+        } else {
+            loose.extend(members);
+        }
+    }
+    let joined = |members: &[usize]| -> Vec<Contour> {
+        members.iter().flat_map(|p| lines[*p].clone()).collect()
+    };
+    let areas: Vec<Vec<Contour>> = pieces.iter().map(|p| joined(p)).collect();
+    // A part of every area by which its piece is found after joining.
+    let anchors: Vec<usize> = pieces.iter().map(|p| p[0]).collect();
+    let mut stray = Vec::new();
+    for part in others {
+        let processed = !lines[part].is_empty();
+        let own = if processed {
+            lines[part].clone()
+        } else {
+            part_lines(view, &parts[part].objects)
+        };
+        // A frame around everything that is not processed (page, guide)
+        // does not hold the pieces together, a picture does.
+        let covers = processed
+            || parts[part]
+                .pieces
+                .iter()
+                .any(|piece| view.svg[piece.body.clone()].contains("<image"));
+        let below = crate::arrange::lies_on(&own, covers, &areas);
+        if let Some((first, rest)) = below.split_first() {
+            let home = |pieces: &[Vec<usize>], area: usize| {
+                pieces.iter().position(|p| p.contains(&anchors[area]))
+            };
+            let Some(mut target) = home(&pieces, *first) else {
+                continue;
+            };
+            pieces[target].push(part);
+            for other in rest {
+                if let Some(from) = home(&pieces, *other)
+                    && from != target
+                {
+                    let moved = std::mem::take(&mut pieces[from]);
+                    pieces[target].extend(moved);
+                    pieces.remove(from);
+                    if from < target {
+                        target -= 1;
+                    }
+                }
+            }
+        } else if processed {
+            loose.push(part);
+        } else {
+            stray.push((part, own));
+        }
+    }
+    if !loose.is_empty() {
+        pieces.push(loose);
+    }
+    // Not processed and on no piece: takes no room, moves with the nearest.
+    let areas: Vec<Vec<Contour>> = pieces.iter().map(|p| joined(p)).collect();
+    for (part, own) in stray {
+        match crate::arrange::nearest(&own, &areas) {
+            Some(piece) => pieces[piece].push(part),
+            None => pieces.push(vec![part]),
+        }
+    }
+    for piece in &mut pieces {
+        piece.sort_unstable();
+    }
+    pieces.sort_by_key(|p| p[0]);
+    pieces
 }
 
 /// Lines of the objects on the bed in mm; images count as rectangles.
@@ -3678,6 +3742,121 @@ mod tests {
             nest_into(&project, &[sheet], &whole),
             Err(ComposeError::NothingFits)
         ));
+    }
+
+    /// Centre of an object on the bed and the length of its longer side.
+    fn centre(p: &Project, object: usize) -> [f64; 2] {
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for [x, y] in part_lines(p, &[object]).into_iter().flatten() {
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
+    }
+
+    /// Four plates with a square engraving each, off-centre by (15, 5).
+    fn engraved_plates(engravings: &str, steps: Vec<JobStep>) -> Project {
+        let plates: String = (0..4)
+            .map(|i| {
+                format!(
+                    r##"<rect id="plate{i}" x="{}" width="60" height="30" fill="none" stroke="#ff0000" stroke-width="0.1"/>"##,
+                    i * 70
+                )
+            })
+            .collect();
+        Project {
+            svg: format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="270mm" height="30mm" viewBox="0 0 270 30">{plates}{engravings}</svg>"#
+            ),
+            width_mm: 270.0,
+            height_mm: 30.0,
+            steps,
+            ..Default::default()
+        }
+    }
+
+    fn engraving(i: usize) -> String {
+        format!(
+            r##"<rect id="engraving{i}" x="{}" y="17" width="6" height="6" fill="#000000"/>"##,
+            i * 70 + 42
+        )
+    }
+
+    /// Every engraving lies on its plate where it was, turned with it.
+    fn check_engravings(p: &Project) {
+        let ids: Vec<String> = selection::objects(&p.svg)
+            .unwrap()
+            .into_iter()
+            .map(|o| o.label)
+            .collect();
+        let find = |name: String| ids.iter().position(|id| id.contains(&name)).unwrap();
+        for i in 0..4 {
+            let plate = centre(p, find(format!("plate{i}")));
+            let engraving = centre(p, find(format!("engraving{i}")));
+            let distance = (engraving[0] - plate[0]).hypot(engraving[1] - plate[1]);
+            assert!(
+                (distance - 15f64.hypot(5.0)).abs() < 0.05,
+                "Gravur {i}: {distance} mm von der Plattenmitte"
+            );
+        }
+    }
+
+    #[test]
+    fn engravings_stay_on_their_piece_even_if_not_assigned() {
+        let cut = JobStep {
+            objects: vec![0, 1, 2, 3],
+            ..JobStep::new(Operation::Cut)
+        };
+        let engrave = JobStep {
+            objects: vec![4, 5, 6, 7],
+            ..JobStep::new(Operation::Engrave)
+        };
+        let single: String = (0..4).map(engraving).collect();
+        let sheet = remnant(&[[20.0, 30.0], [170.0, 60.0], [150.0, 160.0], [0.0, 130.0]]);
+        for rotation in [
+            NestRotation::None,
+            NestRotation::Quarter,
+            NestRotation::Free,
+        ] {
+            let settings = RemnantSettings {
+                rotation,
+                ..ON_REMNANTS
+            };
+            for steps in [vec![cut.clone()], vec![cut.clone(), engrave.clone()]] {
+                let project = engraved_plates(&single, steps);
+                let nested = nest_into(&project, std::slice::from_ref(&sheet), &settings).unwrap();
+                // Every plate is a piece of its own, the engraving part of it.
+                assert_eq!(nested.placed + nested.missing, 4);
+                check_engravings(&nested.project);
+            }
+        }
+        // A frame around the page that is not processed changes nothing.
+        let framed = single.clone()
+            + r#"<rect id="page" width="270" height="30" fill="none" stroke="black" stroke-width="0.1"/>"#;
+        let project = engraved_plates(&framed, vec![cut]);
+        let nested = nest_into(&project, &[sheet], &ON_REMNANTS).unwrap();
+        assert_eq!(nested.placed + nested.missing, 4);
+        check_engravings(&nested.project);
+    }
+
+    #[test]
+    fn a_group_of_engravings_keeps_its_pieces_together() {
+        let cut = JobStep {
+            objects: vec![0, 1, 2, 3],
+            ..JobStep::new(Operation::Cut)
+        };
+        // Engravings of plates 1 to 3 in one group.
+        let grouped = format!(
+            "{}<g>{}{}{}</g>",
+            engraving(0),
+            engraving(1),
+            engraving(2),
+            engraving(3)
+        );
+        let project = engraved_plates(&grouped, vec![cut]);
+        let sheet = remnant(&[[0.0, 0.0], [300.0, 0.0], [300.0, 100.0], [0.0, 100.0]]);
+        let nested = nest_into(&project, &[sheet], &ON_REMNANTS).unwrap();
+        assert_eq!((nested.placed, nested.missing), (2, 0));
+        check_engravings(&nested.project);
     }
 
     #[test]

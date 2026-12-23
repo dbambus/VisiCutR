@@ -365,6 +365,103 @@ pub(crate) fn groups(items: &[Vec<Contour>]) -> Vec<Group> {
     result
 }
 
+/// Auf welchen der `pieces` ein Element liegt (Linien in mm): alle, durch
+/// deren Fläche ein nennenswerter Teil seiner Linien läuft. Mit `covers`
+/// zählen auch Teile, die es überdeckt (ein Bild größer als das Teil).
+pub(crate) fn lies_on(item: &[Contour], covers: bool, pieces: &[Vec<Contour>]) -> Vec<usize> {
+    let area = |lines: &[Contour]| {
+        let e = extent(lines);
+        let cell = ((e[2] - e[0]).max(e[3] - e[1]) / 2000.0).max(0.25);
+        let size = [cells(e[2] - e[0], cell), cells(e[3] - e[1], cell)];
+        let (mask, _) = silhouette(&in_cells(lines, [e[0], e[1]], cell), size);
+        (mask, [e[0], e[1]], cell)
+    };
+    // Anteil der Punkte in der Fläche, mindestens `inset` Zellen vom Rand.
+    let share = |points: &[[f64; 2]], (mask, origin, cell): &(Mask, [f64; 2], f64), inset: f64| {
+        let hits = points.iter().filter(|p| {
+            let hit = |dx: f64, dy: f64| {
+                let x = ((p[0] - origin[0]) / cell).floor() + dx;
+                let y = ((p[1] - origin[1]) / cell).floor() + dy;
+                x >= 0.0
+                    && y >= 0.0
+                    && x < mask.w as f64
+                    && y < mask.h as f64
+                    && mask.cells[y as usize * mask.w + x as usize]
+            };
+            hit(0.0, 0.0)
+                && [(inset, 0.0), (-inset, 0.0), (0.0, inset), (0.0, -inset)]
+                    .iter()
+                    .all(|(dx, dy)| hit(*dx, *dy))
+        });
+        hits.count() as f64 / points.len().max(1) as f64
+    };
+    let samples = |lines: &[Contour]| -> Vec<[f64; 2]> {
+        let mut points: Vec<[f64; 2]> = lines.iter().filter_map(|l| l.first().copied()).collect();
+        for s in lines.iter().flat_map(|l| l.windows(2)) {
+            let length = (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]);
+            let steps = (length / 0.25).ceil().clamp(1.0, 4000.0);
+            points.extend((1..=steps as usize).map(|k| {
+                let t = k as f64 / steps;
+                [0, 1].map(|i| s[0][i] + (s[1][i] - s[0][i]) * t)
+            }));
+        }
+        points
+    };
+    if item.iter().all(Vec::is_empty) {
+        return Vec::new();
+    }
+    let e = extent(item);
+    let points = samples(item);
+    let own = covers.then(|| area(item));
+    let shares = |inset: f64| -> Vec<f64> {
+        pieces
+            .iter()
+            .map(|piece| {
+                let o = extent(piece);
+                if e[0] > o[2] || e[1] > o[3] || o[0] > e[2] || o[1] > e[3] {
+                    return 0.0;
+                }
+                let covered = own
+                    .as_ref()
+                    .map_or(0.0, |own| share(&samples(piece), own, inset));
+                share(&points, &area(piece), inset).max(covered)
+            })
+            .collect()
+    };
+    let most = |shares: &[f64]| shares.iter().copied().fold(0.0, f64::max);
+    let inner = shares(2.0);
+    let largest = most(&inner);
+    if largest > 0.0 {
+        return (0..pieces.len())
+            .filter(|i| inner[*i] > 0.0 && (inner[*i] >= 0.03 || inner[*i] == largest))
+            .collect();
+    }
+    // Nur auf Kanten, vielleicht mehrerer Teile: zu einem davon.
+    let edge = shares(0.0);
+    let largest = most(&edge);
+    (0..pieces.len())
+        .find(|i| largest > 0.0 && edge[*i] == largest)
+        .into_iter()
+        .collect()
+}
+
+/// Das Element, dessen umschließendes Rechteck `item` am nächsten liegt, bei
+/// Gleichstand das kleinste.
+pub(crate) fn nearest(item: &[Contour], pieces: &[Vec<Contour>]) -> Option<usize> {
+    let e = extent(item);
+    let key = |piece: &Vec<Contour>| {
+        let o = extent(piece);
+        let away = |i: usize| (o[i] - e[i + 2]).max(e[i] - o[i + 2]).max(0.0);
+        (away(0).hypot(away(1)), (o[2] - o[0]) * (o[3] - o[1]))
+    };
+    (0..pieces.len())
+        .filter(|i| pieces[*i].iter().any(|c| !c.is_empty()))
+        .min_by(|a, b| {
+            let (a, b) = (key(&pieces[*a]), key(&pieces[*b]));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })
+}
+
 // ----------------------------------------------------------- Platzierung
 
 /// Ein Teil in einer Drehung für eine Ansicht des Rasters.

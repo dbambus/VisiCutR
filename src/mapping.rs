@@ -223,7 +223,7 @@ fn normalise(attribute: Attribute, value: &str) -> String {
 }
 
 /// Hue, saturation and value (0…360°, 0…1, 0…1) of `#rrggbb`.
-fn hsv(color: &str) -> Option<[f64; 3]> {
+pub(crate) fn hsv(color: &str) -> Option<[f64; 3]> {
     let hex = color.strip_prefix('#').filter(|h| h.len() == 6)?;
     let channel = |i: usize| {
         u8::from_str_radix(&hex[i..i + 2], 16)

@@ -98,6 +98,48 @@ impl From<MaterialError> for String {
     }
 }
 
+/// Why the material `name` must not or should not be lasered; `None` for
+/// names that are not known to be a problem (which does not make them safe).
+pub fn hazard(name: &str) -> Option<&'static str> {
+    let name = name.to_lowercase();
+    let contains = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    // Abbreviations only as whole words: „ABS“, not „Absperrfolie“.
+    let word = |words: &[&str]| {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|part| words.contains(&part))
+    };
+    if contains(&["pvc", "vinyl", "polyvinylchlorid", "kunstleder"]) {
+        Some(tr(
+            "Nicht lasern: PVC, Vinyl und viele Kunstleder setzen Chlorwasserstoff frei. Er ist giftig und zerstört den Lasercutter.",
+        ))
+    } else if contains(&["ptfe", "teflon"]) {
+        Some(tr(
+            "Nicht lasern: PTFE (Teflon) setzt giftige Fluorverbindungen frei.",
+        ))
+    } else if word(&["abs"]) {
+        Some(tr(
+            "Nicht lasern: ABS schmilzt und setzt giftige Dämpfe frei, darunter Blausäure.",
+        ))
+    } else if contains(&["carbon", "kohlefaser", "cfk", "glasfaser", "gfk", "epoxid"])
+        && !contains(&["polycarbon"])
+        || word(&["fr4"])
+    {
+        Some(tr(
+            "Nicht lasern: Das Harz in Faserverbundstoffen (CFK, GFK, Platinen) setzt giftige Dämpfe und schädlichen Staub frei.",
+        ))
+    } else if contains(&["styropor", "styrodur", "polystyrolschaum"]) {
+        Some(tr(
+            "Nicht lasern: Polystyrolschaum fängt sehr leicht Feuer.",
+        ))
+    } else if contains(&["polycarbonat", "makrolon", "lexan"]) || word(&["pc"]) {
+        Some(tr(
+            "Nicht geeignet: Polycarbonat verfärbt sich, rußt stark und kann Feuer fangen. Für klare Teile Acryl nehmen.",
+        ))
+    } else {
+        None
+    }
+}
+
 const FILE: &str = "materials.json";
 /// `source` der mitgelieferten FAU-Bibliothek.
 pub const BUNDLED_SOURCE: &str = "fau-fablab/visicut-settings";
@@ -285,6 +327,32 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hazardous_materials_are_recognised_and_the_catalogue_is_not() {
+        for name in [
+            "PVC",
+            "Hart-PVC 3 mm",
+            "Vinylfolie",
+            "Kunstleder schwarz",
+            "Teflon",
+            "ABS",
+            "abs-platte",
+            "CFK",
+            "Styropor",
+            "Polycarbonat",
+            "Makrolon",
+        ] {
+            assert!(hazard(name).is_some(), "{name}");
+        }
+        assert_ne!(hazard("Polycarbonat"), hazard("Carbon"));
+        for name in ["", "Absperrfolie", "Eigenes Material", "Filz"] {
+            assert_eq!(hazard(name), None, "{name}");
+        }
+        for material in Library::bundled().materials {
+            assert_eq!(hazard(&material.name), None, "{}", material.name);
+        }
+    }
 
     #[test]
     fn libraries_follow_the_limits_of_sending_and_old_values_are_raised() {

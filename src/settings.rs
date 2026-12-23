@@ -18,6 +18,9 @@ pub struct AppSettings {
     pub recent: Vec<PathBuf>,
     /// Alle Verfahren in einen LTT-Auftrag (Auftragsvorschau).
     pub single_job: bool,
+    /// Profi-Einstellungen zeigen (Schalter „Profi“). Fehlt die Angabe in
+    /// einer vorhandenen Datei, bleiben sie sichtbar (siehe [`Self::load`]).
+    pub expert: Option<bool>,
     /// Keine automatische Update-Prüfung (Einstellungen).
     pub update_check_disabled: bool,
     /// EPS/PS, die der eigene Interpreter nicht liest, an Ghostscript geben
@@ -56,8 +59,20 @@ impl AppSettings {
     pub fn load() -> Self {
         std::fs::read(visicut_core::device::config_dir().join(FILE))
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| Self::parse(&bytes))
             .unwrap_or_default()
+    }
+
+    /// Wer VisiCutR schon vor dem Schalter „Profi“ benutzt hat, behält alle
+    /// Einstellungen im Blick; neue Anwender beginnen einfach.
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut settings: Self = serde_json::from_slice(bytes).ok()?;
+        settings.expert.get_or_insert(true);
+        Some(settings)
+    }
+
+    pub fn expert(&self) -> bool {
+        self.expert.unwrap_or(false)
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -138,6 +153,13 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn existing_users_keep_the_expert_settings_new_ones_start_simple() {
+        assert!(!AppSettings::default().expert());
+        assert!(AppSettings::parse(b"{}").unwrap().expert());
+        assert!(!AppSettings::parse(br#"{"expert":false}"#).unwrap().expert());
     }
 
     #[test]

@@ -907,7 +907,7 @@ fn rules_help(ui: &mut egui::Ui) {
     );
 }
 
-fn swatch(ui: &mut egui::Ui, color: Option<egui::Color32>) {
+pub fn swatch(ui: &mut egui::Ui, color: Option<egui::Color32>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
     if let Some(color) = color {
         ui.painter().rect_filled(rect, 3.0, color);
@@ -1031,14 +1031,41 @@ fn operation_selector(ui: &mut egui::Ui, project: &mut Project) -> bool {
     }
 }
 
+fn invert_option(ui: &mut egui::Ui, settings: &mut RasterSettings) -> bool {
+    ui
+        .checkbox(&mut settings.invert, tr("Farben invertieren"))
+        .on_hover_text(tr("Tauscht Hell und Dunkel: Helle Flächen werden graviert, dunkle bleiben frei – etwa für Negativbilder oder dunkle Materialien."))
+        .changed()
+}
+
+/// Verborgene Einstellungen weichen vom Üblichen ab und gelten weiter.
+fn expert_hint(ui: &mut egui::Ui) {
+    crate::form::caption(
+        ui,
+        tr("Geänderte Profi-Einstellungen sind aktiv; der Schalter „Profi“ oben zeigt sie."),
+    );
+}
+
 fn raster_options(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash,
     settings: &mut RasterSettings,
     operation: Operation,
+    expert: bool,
 ) -> bool {
     let id = egui::Id::new(id);
     let mut changed = false;
+    if !expert {
+        changed |= invert_option(ui, settings);
+        let usual = RasterSettings {
+            invert: settings.invert,
+            ..RasterSettings::default()
+        };
+        if *settings != usual {
+            expert_hint(ui);
+        }
+        return changed;
+    }
     if operation == Operation::Engrave {
         crate::form::row(ui, tr("Rasterung"), |ui| {
             crate::form::Dropdown::from_id_salt(("dithering", id))
@@ -1079,10 +1106,7 @@ fn raster_options(
             .on_hover_text(tr("Verschiebt die Graustufen vor dem Rastern: Plus hellt auf (weniger Gravur), Minus dunkelt ab (mehr Gravur)."))
             .changed();
     });
-    changed |= ui
-        .checkbox(&mut settings.invert, tr("Farben invertieren"))
-        .on_hover_text(tr("Tauscht Hell und Dunkel: Helle Flächen werden graviert, dunkle bleiben frei – etwa für Negativbilder oder dunkle Materialien."))
-        .changed();
+    changed |= invert_option(ui, settings);
     crate::form::row(ui, tr("Stempel-Schulter"), |ui| {
         changed |= crate::form::unit_value(
             ui,
@@ -1186,7 +1210,7 @@ fn parameters(
     ui.columns(3, |columns| {
         changed |= value_field(
             &mut columns[0],
-            (tr("Leistung"), tr("Leistung")),
+            (tr("Leistung"), tr("Wie stark der Laser brennt: mehr Leistung schneidet und graviert tiefer, verkohlt aber leichter.")),
             power,
             0.0..=100.0,
             "%",
@@ -1194,7 +1218,7 @@ fn parameters(
         );
         changed |= value_field(
             &mut columns[1],
-            (tr("Tempo"), tr("Geschwindigkeit")),
+            (tr("Tempo"), tr("Wie schnell der Laserkopf fährt: langsamer wirkt tiefer und heißer, schneller schont das Material.")),
             speed,
             0.1..=100.0,
             "%",
@@ -1202,7 +1226,7 @@ fn parameters(
         );
         changed |= value_field(
             &mut columns[2],
-            (tr("Durchgänge"), tr("Durchgänge")),
+            (tr("Durchgänge"), tr("Wie oft dieselbe Bahn nacheinander gefahren wird, etwa bei dickem Material.")),
             passes,
             1..=100,
             "",
@@ -1773,9 +1797,20 @@ fn additional_parameter_sets(ui: &mut egui::Ui, step: &mut JobStep) -> bool {
 }
 
 /// Rasteroptionen eines Gravur-Schritts, sonst „Nur Umriss“.
-fn step_options(ui: &mut egui::Ui, index: usize, step: &mut JobStep) -> bool {
+fn step_options(ui: &mut egui::Ui, index: usize, step: &mut JobStep, expert: bool) -> bool {
     if step.operation.is_raster() {
-        raster_options(ui, ("step", index), &mut step.raster, step.operation)
+        raster_options(
+            ui,
+            ("step", index),
+            &mut step.raster,
+            step.operation,
+            expert,
+        )
+    } else if !expert {
+        if step.outline {
+            expert_hint(ui);
+        }
+        false
     } else {
         ui.checkbox(&mut step.outline, tr("Nur Umriss"))
             .on_hover_text(tr("Schneidet nur den Rand der Fläche, die alle Objekte dieses Schritts zusammen bedecken (VisiCut „Kontur“): Überlappungen und innere Linien entfallen, Bilder zählen als Rechteck."))
@@ -1792,6 +1827,12 @@ pub struct JobUi {
     /// Editable library of the LTT (FAU catalogue or the user's own).
     pub library: Library,
     custom: bool,
+    /// Auch die Einstellungen für Profis zeigen (Schalter „Profi“).
+    pub expert: bool,
+    /// „Zuordnen …“ wurde geklickt: nach den übrigen Objekten fragen.
+    pub ask_assignment: bool,
+    /// „Materialtest …“ wurde geklickt.
+    pub ask_material_test: bool,
     /// "Eigenes Material …" was chosen; keeps the name field while it is empty.
     own_material: bool,
     editor: Option<Editor>,
@@ -1854,6 +1895,9 @@ impl JobUi {
         Self {
             library,
             custom,
+            expert: true,
+            ask_assignment: false,
+            ask_material_test: false,
             own_material: false,
             editor: None,
             document: Document::default(),
@@ -1923,6 +1967,24 @@ impl JobUi {
                 ui,
                 tr("Kein Profil für diese Kombination; Parameter manuell eingeben."),
             );
+        }
+        if let Some(hazard) = visicut_core::materials::hazard(&project.material) {
+            ui.colored_label(crate::form::ALERT_RED, format!("⚠ {hazard}"));
+        } else if own {
+            ui.colored_label(WARNING, tr("⚠ Nicht jedes Material darf in den Laser. PVC, Vinyl und viele Kunstleder setzen giftige, ätzende Gase frei. Im Zweifel vorher im FabLab fragen."));
+        }
+        if ui
+            .add_enabled(
+                !project.material.trim().is_empty(),
+                egui::Button::new(tr("Materialtest …")),
+            )
+            .on_hover_text(tr(
+                "Testraster lasern und das beste Feld als Profil für dieses Material sichern",
+            ))
+            .on_disabled_hover_text(tr("Zuerst ein Material wählen"))
+            .clicked()
+        {
+            self.ask_material_test = true;
         }
     }
 
@@ -2035,10 +2097,25 @@ impl JobUi {
         // mit „Regeln“.
         let empty = project.svg.is_empty();
         let rules = empty || assignment_mode(project) == AssignmentMode::Rules;
+        let mode = assignment_mode(project);
         let help = |ui: &mut egui::Ui| {
-            if rules {
-                crate::form::help(ui, rules_help);
-            }
+            crate::form::help(ui, |ui| {
+                if rules {
+                    rules_help(ui);
+                } else if mode == AssignmentMode::Whole {
+                    crate::form::caption(
+                        ui,
+                        tr("Alles in der Zeichnung wird gleich bearbeitet, egal in welcher Farbe."),
+                    );
+                } else {
+                    crate::form::caption(
+                        ui,
+                        tr(
+                            "Jedes Objekt bekommt seine Bearbeitung einzeln: in der Liste oder mit Rechtsklick auf der Arbeitsfläche.",
+                        ),
+                    );
+                }
+            });
         };
         crate::form::section_with(ui, tr("Objektzuordnung"), help, |ui| {
             if project.part_count() > 1 {
@@ -2116,7 +2193,13 @@ impl JobUi {
         }
         show_profile_status(ui, self.profile_status.as_ref(), None);
         if project.operation.is_raster() {
-            *dirty |= raster_options(ui, "whole", &mut project.raster, project.operation);
+            *dirty |= raster_options(
+                ui,
+                "whole",
+                &mut project.raster,
+                project.operation,
+                self.expert,
+            );
         }
     }
 
@@ -2476,6 +2559,16 @@ impl JobUi {
                     ui.colored_label(WARNING, format!("⚠ {hint}")).on_hover_text(tr(
                         "Bedingungen anpassen, in einem Schritt „Rest: alle übrigen Objekte“ wählen oder auf „Gesamt“ umschalten.",
                     ));
+                    ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(tr("Zuordnen …"))
+                        .on_hover_text(tr(
+                            "Je Farbe wählen: schneiden, gravieren, markieren oder ignorieren",
+                        ))
+                        .clicked()
+                    {
+                        self.ask_assignment = true;
+                    }
                     if ui
                         .button(tr("Rest schneiden"))
                         .on_hover_text(tr(
@@ -2486,11 +2579,13 @@ impl JobUi {
                         *dirty |= cut_rest(self.active(), project);
                         selections = self.document.selections(project);
                     }
+                    });
                 });
         }
         let mut edits = StepEdits::default();
         let mut store = None;
         let mut clear_status = false;
+        let expert = self.expert;
         for i in 0..project.steps.len() {
             let objects = match &selections {
                 Ok(s) => s.get(i).map_or(0, Vec::len),
@@ -2563,8 +2658,10 @@ impl JobUi {
                                     step_operation(ui, i, step, &mut edits);
                                     *dirty |= step_conditions(ui, i, step, &self.document);
                                 }
-                                *dirty |= step_options(ui, i, step);
-                                changed |= additional_parameter_sets(ui, step);
+                                *dirty |= step_options(ui, i, step, expert);
+                                if expert || !step.additional.is_empty() {
+                                    changed |= additional_parameter_sets(ui, step);
+                                }
                                 if is_rule(step) {
                                     step_buttons(ui, i, &mut edits);
                                 }
@@ -2856,7 +2953,7 @@ impl JobUi {
 
     /// Stores `profile` for the project's material in the library and saves
     /// it; an open library editor gets the same change.
-    fn store_profile(
+    pub fn store_profile(
         &mut self,
         project: &Project,
         profile: MaterialProfile,

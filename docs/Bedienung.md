@@ -74,6 +74,14 @@
    wird direkt als LTT-Prozentwert übertragen (zulässig: 0,1–100 %).
    Bei fehlendem oder deaktiviertem Profil bleiben die Parameter manuell.
    **Eigenes Material …** erlaubt eine eigene Bezeichnung und Stärke.
+   Bekannte ungeeignete Materialien (PVC, Vinyl, Kunstleder, PTFE, ABS,
+   Faserverbundstoffe, Polystyrolschaum, Polycarbonat) erkennt VisiCutR am
+   Namen und warnt in der Seitenleiste, in der Vorschau und vor dem Senden.
+   Keine Warnung heißt nicht, dass ein Material erlaubt ist.
+   **Materialtest …** öffnet ein Raster aus 2 × 2 bis 6 × 6 Feldern mit
+   verschiedener Leistung (Spalten) und verschiedenem Tempo (Zeilen). Der
+   Bereich ist um das vorhandene Profil herum vorbelegt. Nach dem Lasern das
+   beste Feld anklicken und **Als Profil sichern**.
 4. Unter **Objektzuordnung** zwischen **Regeln**, **Gesamt** und **Einzeln**
    wählen. Geöffnete und hinzugefügte Dateien beginnen mit **Regeln** und der
    Standardvorlage (Rot schneiden, Blau gravieren, Grün markieren);
@@ -81,7 +89,9 @@
    keiner Regel passen, etwa schwarze Linien, werden nicht gelasert. Die
    Arbeitsfläche zeigt sie grau gestrichelt, ein Hinweis über den Schritten und
    vor dem Senden nennt ihre Anzahl; **Rest schneiden** ergänzt einen Schritt,
-   der sie schneidet. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
+   der sie schneidet. Nach dem Öffnen fragt VisiCutR je Farbe, was mit ihnen
+   geschehen soll; **Zuordnen …** stellt die Frage noch einmal. Die Antworten
+   werden Regeln des Teils. Schritte ohne Objekte sind blass und zugeklappt. **Einzeln**: jedem SVG-Objekt **Schneiden** (rot), **Gravieren**
    (blau), **3D-Gravur** (orange), **Markieren** (grün) oder **Ignorieren**
    zuweisen. Die Arbeitsfläche zeigt die Zuordnung sofort in diesen Farben:
    Schnitt- und Markierkonturen als Linien, Gravuren so, wie sie graviert
@@ -260,6 +270,14 @@ laufen in einem eigenen Hilfsprozess (`visicutr --import-worker`), der nach
 dem Zeitlimit (Skripte 5 s, PDF 60 s) beendet wird und unter Linux
 höchstens 2 GB Speicher belegen darf: Eine präparierte Datei kann so
 VisiCutR nicht zum Absturz bringen.
+
+## Schalter „Profi“ und Anleitung
+
+Der Schalter **Profi** in der oberen Leiste zeigt Rasterverfahren, Auflösung,
+Helligkeit, Stempel-Schulter, Gravurrichtung, „Nur Umriss“, weitere
+Parametersätze und die Schnittreihenfolge. Ausgeschaltet gelten geänderte
+Werte weiter; ein Hinweis nennt sie. **Hilfe → Anleitung** (F1) zeigt diese
+Dokumentation im Programm, auch ohne Internet.
 
 ## Sprache, Updates und Zwischenspeicher
 

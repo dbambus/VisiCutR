@@ -3,6 +3,29 @@
 Jede Version hat einen Abschnitt `## <Version> – <Datum>`; der Release-Workflow
 übernimmt ihn als Beschreibung des GitHub-Releases.
 
+## 1.0.7 – unveröffentlicht
+
+- **Frage zu nicht zugeordneten Objekten:** Enthält eine geöffnete oder
+  hinzugefügte Datei Objekte, die zu keiner Farbregel passen, fragt
+  VisiCutR je Farbe, ob sie geschnitten, graviert, markiert oder ignoriert
+  werden. „Später“ lässt sie grau; „Zuordnen …“ in der Seitenleiste fragt
+  noch einmal. Mit `--execute` entfällt die Frage.
+- **Materialtest:** „Materialtest …“ in der Seitenleiste öffnet ein
+  beschriftetes Raster aus Feldern mit verschiedener Leistung und
+  verschiedenem Tempo. Das beste Feld wird per Klick zum Profil für Material
+  und Stärke.
+- **Schalter „Profi“:** Rasterverfahren, Auflösung, weitere Parametersätze,
+  „Nur Umriss“ und Schnittreihenfolge erscheinen nur noch, wenn er an ist.
+  Wer VisiCutR schon benutzt, startet mit eingeschaltetem Schalter. Geänderte
+  Werte gelten auch verborgen weiter; ein Hinweis nennt sie.
+- **Anleitung in der App:** „Hilfe → Anleitung“ (F1) zeigt die deutsche
+  Dokumentation ohne Internet, neu mit „Erste Schritte“. Leistung, Tempo,
+  Durchgänge und die Zuordnungsarten werden beim Überfahren erklärt.
+- **Warnung bei ungeeignetem Material:** PVC, Vinyl, Kunstleder, PTFE, ABS,
+  Faserverbundstoffe, Polystyrolschaum und Polycarbonat werden am Namen
+  erkannt; die Warnung steht in der Seitenleiste, der Vorschau und vor dem
+  Senden. Bei „Eigenes Material“ erscheint ein allgemeiner Hinweis.
+
 ## 1.0.6 – 22.12.2026
 
 „Regeln“ als Standard, farbige Schrittkarten, Größe am Motiv, Winkelring

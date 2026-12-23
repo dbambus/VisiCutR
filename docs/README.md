@@ -8,6 +8,7 @@ Eingaben dieselben Auftragsdateien (siehe [Java-Vergleich](Java-Vergleich.md)).
 
 ## Für Anwender
 
+- [Erste Schritte](Erste-Schritte.md) – von der Zeichnung zum fertigen Teil, auch in der App unter **Hilfe → Anleitung** (F1)
 - [Installation](Installation.md) – Downloads, Voraussetzungen, Dateien per Doppelklick
 - [Bedienung](Bedienung.md) – Import, Zuordnung, Material, Vorschau, Senden, Sprache und Updates
 - [Text, Formen, Schilder, Kopien und Nesting](Text-Formen-Schilder.md)

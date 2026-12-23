@@ -2375,7 +2375,7 @@ fn with_document(project: &Project, body: &str, bounds: [f64; 4]) -> Result<Proj
 }
 
 /// Path data of a shape at its own origin and its bounds `[x, y, w, h]`.
-fn outline(shape: &Shape) -> Result<(String, [f64; 4]), ComposeError> {
+pub(crate) fn outline(shape: &Shape) -> Result<(String, [f64; 4]), ComposeError> {
     let positive = |v: f64| v.is_finite() && v > 0.0 && v <= 10_000.0;
     match shape {
         Shape::Rectangle {
